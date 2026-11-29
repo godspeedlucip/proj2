@@ -1,5 +1,7 @@
 # RSTAR4D 图像域对比方法
 
+八种投影、运动补偿与计划 CT 方法的复现见 [投影方法运行说明](PROJECTION_METHODS.md)。
+
 **直接对比方法为 STAM 和 MBST。** 两者与 RSTAR4D 一样，从稀疏相位投影的 FDK 图像出发，输出相位分辨的 CBCT。STAM 同时读取所有相位的同一轴位层及同次扫描的 RSTAR 先验图像。MBST 逐相位、逐层恢复，输入只包含该相位的 FDK 图像。三者可以共享采集仿真、病例划分、输出空间、有效掩膜和评价脚本。[RSTAR4D](https://arxiv.org/abs/2403.16361) · [STAM](https://doi.org/10.1016/j.bspc.2025.108480) · [MBST](https://doi.org/10.1016/j.cmpb.2025.108637)
 
 ## 十种方法的适用性
