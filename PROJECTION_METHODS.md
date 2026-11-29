@@ -10,7 +10,7 @@
 
 ### 跑合成体模
 
-先用 RSTAR 的 `make-phantom`、`simulate-pig` 生成带投影的 prepared 数据和动物划分。运行以下命令时，当前目录为 `comparison_method/method`。需要从独立 RSTAR4D 项目导入 `rstar4d`、匹配的 PyTorch/torchvision、CERN TIGRE 及 CUDA。4D-Precise 使用 OpenCV。TG-Field 的完整配置可传本地 DINO ViT-S/16 checkpoint，详见 [Gaussian 方法说明](GAUSSIAN_REPRODUCTION.md)。准备 Deep SAMoCo 配准监督时需要 SimpleITK，若已有配准场可直接提供。复现配置可用单独的 JSON 对象调整，并原样写入运行元数据。
+先用 RSTAR 的 `make-phantom`、`simulate-pig` 生成带投影的 prepared 数据和动物划分。从本分支根目录运行以下命令。本地工程中对应 `comparison_method/method`。需要从独立 RSTAR4D 项目导入 `rstar4d`、匹配的 PyTorch/torchvision、CERN TIGRE 及 CUDA。4D-Precise 使用 OpenCV。TG-Field 的完整配置可传本地 DINO ViT-S/16 checkpoint，详见 [Gaussian 方法说明](GAUSSIAN_REPRODUCTION.md)。准备 Deep SAMoCo 配准监督时需要 SimpleITK，若已有配准场可直接提供。复现配置可用单独的 JSON 对象调整，并原样写入运行元数据。
 
 ```powershell
 $env:PYTHONPATH = '<RSTAR4D repo>'

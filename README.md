@@ -6,7 +6,7 @@
 
 ## 论文实现目录
 
-本分支只提供 `method/`。另备 RSTAR4D 代码并将其仓库根目录设置为 `PYTHONPATH`。共用读取、评价和运行入口放在 `rstar_comparison/`，共享的高斯投影与样条运动算子放在 `rstar_comparison/shared/`。[RSTAR4D 源码](https://github.com/godspeedlucip/proj2/tree/rstar)
+本分支根目录对应本地 `comparison_method/method` 目录的内容。另备 RSTAR4D 代码并将其仓库根目录设置为 `PYTHONPATH`。共用读取、评价和运行入口放在 `rstar_comparison/`，共享的高斯投影与样条运动算子放在 `rstar_comparison/shared/`。[RSTAR4D 源码](https://github.com/godspeedlucip/proj2/tree/rstar)
 
 | 论文方法 | 实现目录 |
 | --- | --- |
