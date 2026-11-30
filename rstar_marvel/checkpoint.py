@@ -38,11 +38,15 @@ def load_motion(path):
     return value
 
 
-def restore_motion(value, adapter, parent, *, optimizer=None, data_split=None, run_protocol=None):
+def validate_motion_parent(value, parent):
     if value["parent_sha256"] != parent.provenance.get("sha256"):
         raise ValueError("Checkpoint parent fingerprint differs")
     if value["ablation"] != asdict(parent.ablation):
         raise ValueError("Checkpoint ablation combination differs")
+
+
+def restore_motion(value, adapter, parent, *, optimizer=None, data_split=None, run_protocol=None):
+    validate_motion_parent(value, parent)
     if value["motion_identity"] != motion_identity(adapter):
         raise ValueError("Checkpoint motion source or input protocol differs")
     if optimizer is not None and (value["data_split"] != data_split or value["run_protocol"] != run_protocol):

@@ -14,7 +14,7 @@ from rstar4d.utils.seed import seed_all
 
 from .bridge import Grid
 from .cache import CachedCase, _json, prepare_case
-from .checkpoint import load_motion, restore_motion, save_motion
+from .checkpoint import load_motion, restore_motion, save_motion, validate_motion_parent
 from .host import Ablation, load_parent, sha256
 from .infer import diagnostic_routes, infer_case
 from .official import InputProtocol, MotionAdapter, independent_mpnet, verify_fixture
@@ -55,13 +55,21 @@ def _motion(spec, base, device):
 
 def _predict(args, config, base):
     case = CachedCase(args.cache)
-    saved = load_motion(args.checkpoint) if args.checkpoint else None
+    saved, checkpoint_hash = None, None
+    if args.checkpoint:
+        checkpoint_hash = sha256(args.checkpoint)
+        saved = load_motion(args.checkpoint)
+        if sha256(args.checkpoint) != checkpoint_hash:
+            raise RuntimeError("Motion checkpoint changed while loading")
     switches = Ablation(**(saved["ablation"] if saved else config.get("ablation", {})))
     parent = load_parent(base / config["parent"], ablation=switches, device=args.device,
                          intensity_domain=case.metadata["intensity_domain"])
     adapter = None if args.static else _motion(config["motion"], base, args.device)
-    if saved and adapter is not None:
-        restore_motion(saved, adapter, parent)
+    if saved:
+        if adapter is None:
+            validate_motion_parent(saved, parent)
+        else:
+            restore_motion(saved, adapter, parent)
     options = dict(config.get("inference", {}))
     prediction, prior, valid, report = infer_case(parent, case, adapter, **options)
     root = Path(args.output)
@@ -76,6 +84,8 @@ def _predict(args, config, base):
         np.savez(root / "pida_routes.npz", **{key: value.numpy() for key, value in
                  diagnostic_routes(parent, case, prior, **options).items()})
     _json(root / "prediction.json", {**report, "case_id": case.metadata["case_id"],
+                                     "cache_sha256": sha256(case.metadata_path),
+                                     "motion_checkpoint_sha256": checkpoint_hash,
                                      "motion_source": None if adapter is None else adapter.source,
                                      "motion_revision": None if adapter is None else adapter.revision,
                                      "ablation": asdict(switches), "inference": options})
@@ -109,9 +119,12 @@ def _dataset(base, rows, parent, *, engineering_fixture):
     source = parent.provenance.get("data_snapshot") or {}
     if not engineering_fixture:
         parent_cases = source.get("cases") if isinstance(source, dict) else None
-        if not parent_cases or any(not row.get("animal_id") for row in parent_cases):
-            raise ValueError("Parent checkpoint needs animal-level training provenance")
-        parent_animals = {row["animal_id"] for row in parent_cases}
+        parent_split = source.get("split") if isinstance(source, dict) else None
+        if (not parent_cases or any(not row.get("animal_id") for row in parent_cases)
+                or not isinstance(parent_split, dict) or not parent_split.get("train")
+                or any(not isinstance(parent_split.get(name), list) for name in ("train", "val"))):
+            raise ValueError("Parent checkpoint needs animal-level training and validation provenance")
+        parent_animals = {str(animal) for name in ("train", "val") for animal in parent_split[name]}
         held_out = {row["animal_id"] for key in ("validation", "test") for row in split[key]}
         if parent_animals & held_out:
             raise ValueError("Parent checkpoint already saw at least one held-out animal")
