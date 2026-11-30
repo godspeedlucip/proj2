@@ -1,0 +1,8 @@
+{
+  "g1": {"use_stam": true, "use_pida": true},
+  "g2": {"use_stam": true, "use_pida": false},
+  "g3": {"use_stam": false, "use_pida": true},
+  "profile": {"half_width_mm": 2.5, "samples": 31},
+  "bootstrap_seed": 17,
+  "bootstrap_draws": 2000
+}

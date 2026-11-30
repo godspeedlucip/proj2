@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rstar-marvel"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["rstar4d-training==0.1.0", "numpy>=1.23,<3", "torch>=2.3,<3", "scipy>=1.9"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+rstar-marvel = "rstar_marvel.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["rstar_marvel*", "experiments*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

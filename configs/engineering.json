@@ -1,0 +1,21 @@
+{
+  "parent": "../local/stage2-parent.pt",
+  "dataset": "animals.local.json",
+  "ablation": {"use_stam": true, "use_pida": true},
+  "motion": {
+    "kind": "independent",
+    "options": {"k": 12, "channels": [4, 8], "profile": "debug"},
+    "input": {"intensity_scale": 0.02, "par_multiplier": 12.0}
+  },
+  "training": {
+    "seed": 17,
+    "threads": 2,
+    "learning_rate": 0.0001,
+    "final_loss": {"kind": "public_code"},
+    "schedule": [
+      {"epochs": 1, "prior_weight": 1.0, "final_weight": 0.0, "smooth_weight": 0.001},
+      {"epochs": 1, "prior_weight": 1.0, "final_weight": 1.0, "smooth_weight": 0.001}
+    ]
+  },
+  "inference": {"tile": [8, 32, 32], "overlap": [4, 16, 16], "amp": false}
+}
