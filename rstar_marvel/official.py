@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import importlib
 import math
 
 import numpy as np
@@ -9,6 +8,7 @@ import torch
 from torch import nn
 
 from .bridge import Grid, PullField, indices, sample
+from .mpnet import MPNet
 from .windows import WINDOW_COUNT
 
 OFFICIAL_SOURCE = "https://github.com/ZihengD/MARVEL_CardiacCT"
@@ -88,13 +88,10 @@ class MotionAdapter(nn.Module):
 
 
 def independent_mpnet(options, protocol):
-    """Reuse the separate local implementation with independent-model weights only."""
-    module = importlib.import_module("marvel.models.mpnet")
-    config = importlib.import_module("marvel.config").ModelConfig(**options)
-    if config.k != WINDOW_COUNT:
-        raise ValueError("Independent MP-Net must use twelve windows")
-    network = module.MPNet(config)
-    network.configure_stage(2)
+    """Load the bundled MP-Net with compatible Stage II settings."""
+    options = dict(options)
+    options.pop("profile", None)
+    network = MPNet(**options)
     return MotionAdapter(network, protocol, "independent_marvel", field_kind="svf_xyz_voxels",
                          integration_steps=7)
 

@@ -11,7 +11,7 @@ python -m pip install -e ../RSTAR-pida -e ".[test]"
 python -m pytest -q
 ```
 
-Projection preparation and the known-field experiment use the CUDA build of CERN TIGRE used by RSTAR-pida. The optional engineering motion network comes from the separate `marvel-cardiac-reproduction` project. Install that package or expose its `src` directory using a compatible Python version.
+Projection preparation and the known-field experiment use the CUDA build of CERN TIGRE used by RSTAR-pida. The independent Stage II MP-Net is included in this project and uses the same environment.
 
 ## Prepare and reconstruct
 
@@ -39,7 +39,7 @@ python -m rstar_marvel train run.json runs/train --device cuda
 python -m rstar_marvel train run.json runs/train --resume runs/train/last.pt --device cuda
 ```
 
-For a synthetic interface run with the separate MP-Net reimplementation, use `--engineering-fixture`. The author provides the inference bundle and sample on Google Drive. Author weight compatibility and numerical parity require that bundle. [Author release](https://github.com/ZihengD/MARVEL_CardiacCT)
+For engineering runs, set `motion.kind` to `"independent"` and pass `--engineering-fixture` to training. The bundled model accepts Stage II weights from the local MARVEL reproduction with matching `motion.options`. Set `motion.weights` to initialize from such a checkpoint. For original-author weights and numerical parity, use the author adapter and the official inference bundle and sample. [Author release](https://github.com/ZihengD/MARVEL_CardiacCT)
 
 ## Experiments
 
