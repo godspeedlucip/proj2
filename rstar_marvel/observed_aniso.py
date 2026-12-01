@@ -11,6 +11,7 @@ import h5py,numpy as np,torch
 from torch.nn import functional as F
 from .phase_data_v2 import SCALE
 from .phase_inference_v2 import tile_origins
+from .observed_encoding import HALF_ENCODING,encode_image_half
 
 ANISO_FACTOR=(4,2,2)
 ANISO_SCHEMA='observed_anisotropic_context_v1_no_par'
@@ -94,25 +95,30 @@ class AnisoBank:
         d['target']=d['parent']+d.pop('residual');d['weight']/=np.prod(ANISO_FACTOR);d['coords']=aniso_coordinates(self.meta['full_shape'])
         return d
 
-def pack_aniso_bank(scan,path,provenance,minimum_free=5*1024**3):
+def pack_aniso_bank(scan,path,provenance,minimum_free=5*1024**3,*,arrays=None):
     path=Path(path)
     if scan.split not in ('train','val') or scan.report['parent_sha256']!=provenance['checkpoint_sha256'] or scan.report['calibration_sha256']!=provenance['calibration_sha256']:raise ValueError('Invalid anisotropic source')
-    if path.exists():return AnisoBank(path,provenance)
+    if path.exists():
+        b=AnisoBank(path,provenance)
+        if b.meta.get('encoding')!=HALF_ENCODING:raise ValueError('Legacy implicit-half anisotropic bank must be regenerated')
+        return b
     shape=tuple((n+k-1)//k for n,k in zip(scan.shape,ANISO_FACTOR));seq=(len(scan.phases),*shape)
     # Conservative uncompressed size reservation; never exhaust the shared disk.
     reserve=int(np.prod(seq)*7+np.prod(shape)*2)
     if shutil.disk_usage(path.parent).free<minimum_free+reserve:raise RuntimeError('Insufficient safe free space for another anisotropic bank')
-    meta=dict(schema=ANISO_SCHEMA,case=scan.cid,split=scan.split,full_shape=list(scan.shape),phases=list(scan.phases),factor=list(ANISO_FACTOR),parent_sha256=scan.report['parent_sha256'],calibration_sha256=scan.report['calibration_sha256'],baseline_mse=scan.report['metrics']['mse'])
+    meta=dict(schema=ANISO_SCHEMA,case=scan.cid,split=scan.split,full_shape=list(scan.shape),phases=list(scan.phases),factor=list(ANISO_FACTOR),parent_sha256=scan.report['parent_sha256'],calibration_sha256=scan.report['calibration_sha256'],baseline_mse=scan.report['metrics']['mse'],encoding=HALF_ENCODING)
     tmp=path.with_suffix('.partial')
-    with h5py.File(scan.case,'r') as a,h5py.File(scan.parent_file,'r') as b,h5py.File(tmp,'w') as out:
-        out.attrs['recipe']=json.dumps(meta,sort_keys=True);st=pool_aniso(a['prior'][:]/SCALE);out.create_dataset('static',data=st.astype(np.float16),compression='lzf')
+    if arrays is None:arrays=scan.full_arrays()
+    if set(arrays)!={'parent','sparse','static','target','valid'} or arrays['static'].shape!=scan.shape or any(arrays[k].shape!=(len(scan.phases),*scan.shape) for k in ('parent','sparse','target','valid')):raise ValueError('Invalid full observed arrays')
+    with h5py.File(tmp,'w') as out:
+        out.attrs['recipe']=json.dumps(meta,sort_keys=True);st=pool_aniso(arrays['static']);out.create_dataset('static',data=encode_image_half(st),compression='lzf')
         ds={k:out.create_dataset(k,shape=seq,dtype=np.uint8 if k=='weight' else np.float16,chunks=(1,*shape),compression='lzf') for k in ('parent','sparse','residual','weight')}
         for i in range(len(scan.phases)):
             # Explicit observation/label whitelist, no other acquisition arrays.
-            parent=b['parent'][i].astype(np.float32,copy=False);target=a['target'][i].astype(np.float32,copy=False)/SCALE;valid=a['valid_mask'][i].astype(bool,copy=False)
+            parent=arrays['parent'][i];target=arrays['target'][i]/SCALE;valid=arrays['valid'][i]
             p,r,w=pooled_aniso_target(parent,target,valid);del parent,target,valid
-            sparse=pool_aniso(a['cbct'][i]/SCALE)
+            sparse=pool_aniso(arrays['sparse'][i])
             if not all(np.isfinite(v).all() for v in (p,r,sparse)):raise ValueError('Nonfinite anisotropic data')
-            ds['parent'][i]=p;ds['residual'][i]=r;ds['weight'][i]=w;ds['sparse'][i]=sparse
+            ds['parent'][i]=encode_image_half(p);ds['residual'][i]=encode_image_half(r);ds['weight'][i]=w;ds['sparse'][i]=encode_image_half(sparse)
         out.flush()
     tmp.replace(path);return AnisoBank(path,provenance)

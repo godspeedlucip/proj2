@@ -9,6 +9,7 @@ from rstar_marvel.observed_refiner import ObservedMotionRefiner,observed_loss,ta
 from rstar_marvel.phase_refiner import jacobian_determinant,restore_motion_state
 from rstar_marvel.observed_motion_labels import MOTION_LABEL_SCHEMA,MotionLabelBank
 from rstar_marvel.observed_guidance import compose_guided_prediction,guided_shared_target,build_guidance
+from rstar_marvel.observed_encoding import HALF_ENCODING
 
 def save(path,payload):
     tmp=path.with_suffix('.tmp');torch.save(payload,tmp);os.replace(tmp,path)
@@ -141,8 +142,8 @@ def main(a):
                   temporal_weight=a.temporal_weight,motion_selection="fixed_label_alignment",flip_xy=a.flip_xy,hard_crop_weight=a.hard_crop_weight,ema_decay=a.ema_decay,initialization=init,full_val_every=a.full_val_every,scan_loss_weights=weights)
     if a.scan_weight_power!=1.:protocol['scan_weight_power']=a.scan_weight_power
     if any(s.recipe.get('sampling') for s in scans):
-        if not all(s.recipe.get('sampling')=='balanced_new_train_error_uniform' for s in scans):raise ValueError('Mixed undocumented crop sampling')
-        protocol['bank_sampling']=dict(policy='balanced_new_train_error_uniform',encoding='float16_images_bool_fixed_mask',
+        if not all(s.recipe.get('sampling')=='balanced_new_train_error_uniform' and s.recipe.get('encoding')==HALF_ENCODING for s in scans):raise ValueError('Mixed or unchecked train crop sampling/encoding')
+        protocol['bank_sampling']=dict(policy='balanced_new_train_error_uniform',encoding=HALF_ENCODING,
             origins_sha256={s.cid:hashlib.sha256(json.dumps([[int(x) for x in o] for o in origins[s.cid]],separators=(',',':')).encode()).hexdigest() for s in scans},
             seeds={s.cid:s.recipe['sampling_seed'] for s in scans})
     if a.coarse_guidance_checkpoint:protocol['coarse_guidance']=dict(checkpoint_sha256=hashlib.sha256(a.coarse_guidance_checkpoint.read_bytes()).hexdigest(),fine_scale=a.fine_guidance_scale,coarse_scale=a.coarse_guidance_scale,source='frozen_observed_image_coarse')

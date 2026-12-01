@@ -150,3 +150,36 @@ test was finite with full fixed ROI coverage. The new evaluator explicitly
 labels any future repeat of the first test and requires complete validation
 improvement before allowing it. Current regression: 114 passed, 16 dependency
 warnings. The first independent test remains the only actual test result.
+
+### Complete joint validation and discovered half-cache defect
+
+The early joint candidate's actual full validation was +0.911465 dB, below
+the first base (+0.925348 dB). The mature candidate's actual full validation
+was +0.963716 dB (33.619466 dB), improving the first base by only +0.038368 dB.
+Exact unscaled full-volume residual moments verify that the measured PSNR
+agrees with the corresponding SSE algebra. A finer validation-only strength
+grid recommended `.5625 fine / .4375 isotropic / .375 anisotropic`, with
+mathematically derived +1.030919 dB (not a rerun/test measurement). This was
+insufficient to justify repeating the historical test.
+
+The expanded-cache audit uncovered a real defect in local HDF5's implicit
+float32-to-float16 conversion: near exponent boundaries, e.g. `0.999924`
+was stored as `0.5`, rather than rounded to `1.0`. In one actual sparse
+training crop, 960 of 3,244,032 values differed by more than one half-precision
+ULP; the previous anisotropic cache also contained affected sparse and
+residual values. The original fine parent bank was checked on all 24 crops
+of a representative training scan (77,856,768 values) and matched explicit
+NumPy half conversion exactly. The defective expanded bank was never used
+for formal training; the previously trained anisotropic model is retained
+only as historical evidence. The first independent test result remains valid.
+
+`observed_encoding.py` now explicitly converts to NumPy float16 **before**
+HDF5 writes, rejects nonfinite/overflow values, and records a distinct checked
+encoding in new caches. New expanded and anisotropic training refuse legacy
+implicit-half banks; mixed guidance requires corrected anisotropic banks.
+The integrated packer uses one exact observed image load per scan for both
+corrected banks; older artifacts remain untouched. An actual corrected
+training scan passed bit-exact comparison against the raw source for all 24
+crops and 11 anisotropic phase volumes. The complete repository regression
+now passes 116 tests (16 dependency warnings). Corrected full-data packing
+and subsequent training are in progress; no second test has been performed.

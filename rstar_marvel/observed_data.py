@@ -10,6 +10,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 from .phase_data_v2 import DATA_ROOT,CORE,HALO,SCALE,crop_regions,coordinates,scan_loss_weights
+from .observed_encoding import encode_image_half
 
 SCHEMA='observed_reconstruction_v1_no_par'
 FIELDS=('parent','sparse','static','target','valid')
@@ -123,7 +124,8 @@ def write_observed_bank(s,origins,path,legacy=None):
                 dtype='bool' if name=='valid' else ('float16' if name=='parent' and s.split=='train' else 'float32')
                 shape=first[name].shape
                 ds=out.create_dataset(name,shape=(len(origins),*shape),dtype=dtype,chunks=(1,*shape),compression='lzf')
-                for i,o in enumerate(origins):ds[i]=s.resident(o)[name]
+                for i,o in enumerate(origins):
+                    x=s.resident(o)[name];ds[i]=encode_image_half(x) if dtype=='float16' else x
         out.flush()
     temp.replace(path)
 

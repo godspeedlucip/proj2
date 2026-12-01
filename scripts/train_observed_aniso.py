@@ -7,6 +7,7 @@ from rstar_marvel.observed_data import DATA_ROOT,ObservedBank,observed_scan_loss
 from rstar_marvel.observed_aniso import ANISO_FACTOR,ANISO_SCHEMA,AnisoBank,z_regions,predict_aniso_grid,sample_aniso_correction
 from rstar_marvel.observed_coarse import COARSE_SCHEMA,CoarseBank,CoarseObservedRefiner,sample_coarse_correction
 from rstar_marvel.observed_stacked import StackedBaseCache
+from rstar_marvel.observed_encoding import HALF_ENCODING
 from rstar_marvel.observed_refiner import update_ema
 from rstar_marvel.phase_data_v2 import gpu_sample
 from scripts.cache_observed_parent import sha,check_provenance
@@ -51,7 +52,7 @@ def main(a):
     if not tr or min(a.targets,a.core_z,a.steps)<1 or a.halo_z<0 or not 0<=a.ema_decay<1:raise ValueError('Bad aniso settings')
     banks={c:AnisoBank(a.banks/f'{c}.h5',p) for c in tr+va}
     for c in tr+va:
-        if banks[c].meta['case']!=c or banks[c].meta['split']!=('train' if c in tr else 'val'):raise ValueError('Wrong anisotropic split')
+        if banks[c].meta['case']!=c or banks[c].meta['split']!=('train' if c in tr else 'val') or banks[c].meta.get('encoding')!=HALF_ENCODING:raise ValueError('Wrong anisotropic split or unchecked half encoding')
     ck=torch.load(a.initialize_from,map_location='cpu',weights_only=True);op=ck['protocol'];options=op['model_options']
     if op['schema']!=COARSE_SCHEMA or op['smoke'] or op['train_ids']!=sp['train'] or op['val_ids']!=va or op['parent_sha256']!=p['checkpoint_sha256'] or op['calibration_sha256']!=p['calibration_sha256'] or sha(a.initialize_from)!=lock['coarse_checkpoint_sha256']:raise ValueError('Only locked pure-image coarse initialization allowed')
     model=CoarseObservedRefiner(**options).cuda();model.load_state_dict(ck['model']);old_model=copy.deepcopy(model).eval().requires_grad_(False);del ck
@@ -63,6 +64,7 @@ def main(a):
     ema=copy.deepcopy(model).eval().requires_grad_(False)
     opt=torch.optim.AdamW(model.parameters(),lr=a.lr,weight_decay=1e-5);sched=torch.optim.lr_scheduler.LambdaLR(opt,lambda e:max(.02,(1-min(e,a.epochs)/a.epochs)**.9));scaler=torch.cuda.amp.GradScaler()
     protocol=dict(schema=ANISO_SCHEMA,factor=list(ANISO_FACTOR),input_contract=['parent','sparse','static','targets','coords'],parent_sha256=p['checkpoint_sha256'],calibration_sha256=p['calibration_sha256'],base_selection_sha256=selection_sha,base_lock=lock,train_ids=tr,val_ids=va,smoke=a.smoke,model_options=options,initialization=sha(a.initialize_from),core_z=a.core_z,halo_z=a.halo_z,epochs=a.epochs,steps=a.steps,targets=a.targets,lr=a.lr,seed=a.seed,ema_decay=a.ema_decay,shared_weight=a.shared_weight,temporal_weight=a.temporal_weight,flip_xy=a.flip_xy)
+    protocol['bank_encoding']=HALF_ENCODING
     if aniso_init:protocol['anisotropic_initialization']=aniso_init
     start=1;best=-float('inf')
     if a.resume:

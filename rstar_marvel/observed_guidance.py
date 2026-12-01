@@ -4,6 +4,7 @@ import numpy as np
 import torch
 from .observed_coarse import CoarseBank,CoarseObservedRefiner,COARSE_SCHEMA,sample_coarse_correction
 from .observed_aniso import AnisoBank,ANISO_SCHEMA,ANISO_FACTOR,predict_aniso_grid,sample_aniso_correction
+from .observed_encoding import HALF_ENCODING
 from .phase_data_v2 import crop_regions,gpu_sample
 
 
@@ -45,7 +46,7 @@ def build_guidance(checkpoint,coarse_dir,scans,origins,p,split,target_batch=2,*,
         adelta=None
         if aniso is not None:
             ab=AnisoBank(aniso_dir/f'{s.cid}.h5',p)
-            if ab.meta['case']!=s.cid or ab.meta['split']!=s.split:raise ValueError('Anisotropic guidance split mismatch')
+            if ab.meta['case']!=s.cid or ab.meta['split']!=s.split or ab.meta.get('encoding')!=HALF_ENCODING:raise ValueError('Anisotropic guidance split or half encoding mismatch')
             av=ab.load();q=gpu_sample({k:av[k] for k in ('parent','sparse','static','coords')});adelta=predict_aniso_grid(aniso,q,target_batch=ap['targets'],core_z=ap['core_z'],halo_z=ap['halo_z']);del av,q
         for o in origins[s.cid]:
             region,_=crop_regions(o,s.shape);start=tuple(x.start for x in region);shape=tuple(x.stop-x.start for x in region)

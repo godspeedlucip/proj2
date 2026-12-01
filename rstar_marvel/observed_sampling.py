@@ -5,7 +5,8 @@ from pathlib import Path
 import h5py,numpy as np
 from .observed_data import FIELDS,recipe,ObservedBank
 from .observed_aniso import ANISO_FACTOR
-from .phase_data_v2 import CORE
+from .phase_data_v2 import CORE,SCALE,crop_regions
+from .observed_encoding import HALF_ENCODING,encode_image_half
 
 
 def _integral(x):return np.pad(np.asarray(x,np.float64),((1,0),)*3).cumsum(0).cumsum(1).cumsum(2)
@@ -47,28 +48,29 @@ def choose_expanded_origins(shape,error,weight,existing,fixed,count,seed,*,core=
     return fixed+tuple(cand[i] for i in chosen)
 
 
-def write_expanded_bank(scan,origins,path,provenance,source_bank,*,seed,minimum_free=15*1024**3):
+def write_expanded_bank(scan,origins,path,provenance,source_bank,*,seed,minimum_free=15*1024**3,arrays=None):
     """Compact train bank of new image crops; never copies projection/PAR data."""
     path=Path(path);origins=tuple(tuple(map(int,o)) for o in origins)
     if scan.split!='train' or source_bank.split!='train' or scan.cid!=source_bank.cid or not set(scan.fixed)<=set(origins) or len(set(origins))!=len(origins):raise ValueError('Invalid expanded train bank')
     if path.exists():
         b=ObservedBank(path,provenance)
-        if b.origins!=origins:raise ValueError('Existing expanded origins differ')
+        if b.origins!=origins or b.recipe.get('encoding')!=HALF_ENCODING:raise ValueError('Existing expanded origins or checked half encoding differ')
         return b
-    first=source_bank.resident(origins[0]) if origins[0] in source_bank.lookup else scan.read(origins[0]);reserve=sum(np.prod(first[k].shape)*(1 if k=='valid' else 2) for k in FIELDS)*len(origins)
+    if arrays is None:arrays=scan.full_arrays()
+    if set(arrays)!=set(FIELDS) or arrays['static'].shape!=scan.shape or any(arrays[k].shape!=(len(scan.phases),*scan.shape) for k in ('parent','sparse','target','valid')):raise ValueError('Invalid full observed source')
+    def sample(o):
+        reg,_=crop_regions(o,scan.shape);seq=(slice(None),*reg)
+        return dict(parent=arrays['parent'][seq],sparse=arrays['sparse'][seq],target=arrays['target'][seq]/SCALE,static=arrays['static'][reg],valid=arrays['valid'][seq])
+    first=sample(origins[0]);reserve=sum(np.prod(first[k].shape)*(1 if k=='valid' else 2) for k in FIELDS)*len(origins)
     if shutil.disk_usage(path.parent).free<minimum_free+reserve:raise RuntimeError('Insufficient safe disk for expanded image bank')
-    # One sequential full-image read is substantially faster than repeatedly
-    # seeking across compressed HDF5 phases on the shared disk. Only the
-    # whitelisted observations/labels enter this temporary resident cache.
-    scan.preload([o for o in origins if o not in source_bank.lookup])
-    tmp=path.with_suffix('.partial');meta=recipe(scan);meta.update(sampling='balanced_new_train_error_uniform',sampling_seed=int(seed),encoding='float16_images_bool_fixed_mask')
+    # Read the exact observed source for every crop, including fixed origins.
+    # Explicit NumPy half encoding prevents HDF5 exponent-carry corruption.
+    tmp=path.with_suffix('.partial');meta=recipe(scan);meta.update(sampling='balanced_new_train_error_uniform',sampling_seed=int(seed),encoding=HALF_ENCODING)
     with h5py.File(tmp,'w') as f:
         f.attrs['recipe']=json.dumps(meta,sort_keys=True);f.create_dataset('origins',data=np.asarray(origins,np.int64));ds={k:f.create_dataset(k,shape=(len(origins),*first[k].shape),dtype=np.bool_ if k=='valid' else np.float16,chunks=(1,*first[k].shape),compression='lzf') for k in FIELDS}
         for i,o in enumerate(origins):
-            s=first if i==0 else (source_bank.resident(o) if o in source_bank.lookup else scan.resident(o))
+            s=first if i==0 else sample(o)
             if not all(np.isfinite(s[k]).all() for k in FIELDS):raise ValueError('Nonfinite expanded crop')
-            for k in FIELDS:ds[k][i]=s[k]
-            source_bank._resident.pop(o,None)
-            scan._resident.pop(o,None)
+            for k in FIELDS:ds[k][i]=s[k].astype(np.bool_,copy=False) if k=='valid' else encode_image_half(s[k])
         f.flush()
     tmp.replace(path);return ObservedBank(path,provenance)
