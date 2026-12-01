@@ -52,3 +52,21 @@ def test_observed_scan_weight_power_can_equalize_hard_scans():
     assert observed_scan_loss_weights(baseline,power=0.)==dict.fromkeys(baseline,1.)
     assert observed_scan_loss_weights(baseline,power=.5)['hard']==pytest.approx(np.sqrt(.5))
     with pytest.raises(ValueError):observed_scan_loss_weights(baseline,power=-1.)
+
+
+def test_combined_bank_interleaves_unique_train_origins_and_keeps_original_fixed():
+    from rstar_marvel.observed_data import CombinedObservedBank
+    from rstar_marvel.observed_encoding import HALF_ENCODING
+    class Bank:
+        def __init__(self,origins,tag,recipe):
+            self.cid='c';self.split='train';self.shape=(20,80,80);self.phases=(1,2);self.spacing=np.ones(3,np.float32);self.baseline_mse=1.;self.fixed=((0,0,0),);self.origins=origins;self.recipe=recipe;self._resident={};self.tag=tag
+        def resident(self,o):
+            self._resident[o]=(self.tag,o);return self._resident[o]
+        def preload(self,origins):
+            for o in origins:self.resident(o)
+    base={'schema':'observed_reconstruction_v1_no_par','parent_sha256':'p','calibration_sha256':'c','scale':.02,'core':[16,64,64],'halo':[8,16,16]}
+    a=Bank(((0,0,0),(1,1,1),(2,2,2)),'old',base)
+    b=Bank(((0,0,0),(3,3,3),(4,4,4)),'new',{**base,'sampling':'balanced_new_train_error_uniform','encoding':HALF_ENCODING,'sampling_seed':7})
+    c=CombinedObservedBank(a,b);assert c.origins==((0,0,0),(1,1,1),(3,3,3),(2,2,2),(4,4,4))
+    c.preload(c.origins);assert len(c._resident)==5 and c.resident((0,0,0))[0]=='old' and c.resident((3,3,3))[0]=='new'
+    assert c.recipe['sampling']=='combined_original_and_corrected_expanded'

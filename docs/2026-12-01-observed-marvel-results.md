@@ -198,3 +198,26 @@ whole-volume validation, a supplemental geometry-only validation bank adds
 96 uniform valid locations to the original 24 fixed locations (120 total
 across the same six scans, with exact original crops). Its complete audit
 passed; it does not alter the held-out test or original training validation.
+
+### Combined train bank and updated validation-only screening
+
+The repaired expanded direct model completed 45 epochs on all 44 training
+scans; its best fixed-patch checkpoint was epoch 25. A second fine model is
+trained with frozen coarse and anisotropic image residual guidance, using the
+corrected banks. Its epoch 5 checkpoint achieved +1.00446 dB on the original
+24 fixed validation patches when combined with the guidance models. A
+four-fine-model plus two-coarse-model ensemble achieved +0.97442 dB on the
+wider 120-patch validation screen. This is a proxy, **not a new full-volume or
+held-out test result**. The first independent test remains +0.82365 dB.
+
+The new read-only `CombinedObservedBank` unions the original and corrected
+expanded training banks: four original fixed crops, sixteen original
+additional crops, and sixteen newly sampled crops per scan (1,584 across all
+44 scans). It rejects split, shape, spacing, provenance, encoding, and
+unexpected overlap mismatches. Shared fixed locations retain the original
+labels; the two sources are interleaved, and resident arrays are reused
+without copying. Only the training bank changes, and the original six-scan
+validation bank is preserved. The actual metadata audit and two-source GPU
+smoke passed; formal full-data training is in progress. Regression:
+117 passed (16 dependency warnings). The new frequency-fusion diagnostic
+is validation-only and is not part of the locked inference protocol.

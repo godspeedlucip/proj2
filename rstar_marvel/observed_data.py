@@ -164,6 +164,34 @@ class ObservedBank:
                 origin=tuple(origin)
                 if origin not in self._resident:self._resident[origin]=self._read(f,origin)
 
+
+class CombinedObservedBank:
+    """Read-only union of original and corrected expanded train crop banks.
+
+    Fixed locations use the original (higher precision labelled) data; all
+    other locations are interleaved so any requested prefix remains balanced.
+    Resident arrays are references to the two underlying caches, not copies.
+    """
+    def __init__(self,original,expanded):
+        keys=('schema','parent_sha256','calibration_sha256','scale','core','halo')
+        if original.split!='train' or expanded.split!='train' or original.cid!=expanded.cid or original.shape!=expanded.shape or original.phases!=expanded.phases or not np.array_equal(original.spacing,expanded.spacing) or original.fixed!=expanded.fixed or any(original.recipe.get(k)!=expanded.recipe.get(k) for k in keys) or expanded.recipe.get('sampling')!='balanced_new_train_error_uniform' or expanded.recipe.get('encoding')!=HALF_ENCODING or set(original.origins)&set(expanded.origins)!=set(original.fixed):raise ValueError('Invalid combined training banks')
+        self.original,self.expanded=original,expanded;self.cid=original.cid;self.split='train';self.shape=original.shape;self.phases=original.phases;self.spacing=original.spacing;self.baseline_mse=original.baseline_mse;self.fixed=original.fixed
+        old=[o for o in original.origins if o not in self.fixed];new=[o for o in expanded.origins if o not in self.fixed]
+        if len(old)!=len(new):raise ValueError('Combined bank requires balanced original/new locations')
+        self.origins=self.fixed+tuple(o for pair in zip(old,new) for o in pair);self.lookup={o:i for i,o in enumerate(self.origins)};self._resident={}
+        self.recipe={**original.recipe,'sampling':'combined_original_and_corrected_expanded','encoding':HALF_ENCODING,'sampling_seed':expanded.recipe['sampling_seed']}
+        self._original_origins=set(original.origins)
+    def resident(self,origin):
+        o=tuple(origin)
+        if o not in self.lookup:raise ValueError('Unknown combined crop')
+        if o not in self._resident:self._resident[o]=(self.original if o in self._original_origins else self.expanded).resident(o)
+        return self._resident[o]
+    def preload(self,origins):
+        wanted=[tuple(o) for o in origins if tuple(o) not in self._resident]
+        if not all(o in self.lookup for o in wanted):raise ValueError('Unknown combined crop')
+        self.original.preload([o for o in wanted if o in self._original_origins]);self.expanded.preload([o for o in wanted if o not in self._original_origins])
+        for o in wanted:self.resident(o)
+
 def flip_observed_xy(sample,flips):
     """Train-only coherent image/label reflection, preserving fixed physical ROI."""
     dims=[i-2 for i,v in enumerate(flips) if v]

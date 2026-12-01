@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse,copy,fcntl,hashlib,json,math,os,random,statistics,time
 from pathlib import Path
 import torch
-from rstar_marvel.observed_data import DATA_ROOT,SCHEMA,ObservedBank,flip_observed_xy,crop_sampling_weights,observed_scan_loss_weights
+from rstar_marvel.observed_data import DATA_ROOT,SCHEMA,ObservedBank,CombinedObservedBank,flip_observed_xy,crop_sampling_weights,observed_scan_loss_weights
 from rstar_marvel.phase_data_v2 import gpu_sample,fixed_target_roi
 from rstar_marvel.observed_refiner import ObservedMotionRefiner,observed_loss,target_alignment_sse,update_ema,initialize_sequence_context,initialize_registration_refiner,initialize_dense_temporal
 from rstar_marvel.phase_refiner import jacobian_determinant,restore_motion_state
@@ -84,6 +84,9 @@ def main(a):
     if not a.smoke and (train!=split['train'] or val!=split['val']):raise ValueError('Formal run requires 44 train and 6 val')
     if not train or not val or not 0<=a.warmup<a.epochs or a.targets<1:raise ValueError('Invalid run')
     scans=[ObservedBank(a.banks/f'{c}.h5',p) for c in train];vs=[ObservedBank(a.banks/f'{c}.h5',p) for c in val]
+    if a.additional_banks:
+        if a.teacher_banks:raise ValueError('Combined banks are not compatible with separately indexed motion teachers')
+        scans=[CombinedObservedBank(s,ObservedBank(a.additional_banks/f'{s.cid}.h5',p)) for s in scans]
     for bank,c in zip(scans+vs,train+val):
         if bank.cid!=c or bank.split!=('train' if c in train else 'val'):raise ValueError('Bank split mismatch')
     if any(len(s.origins)<a.bank for s in scans):raise ValueError('Missing requested bank crops')
@@ -143,8 +146,9 @@ def main(a):
                   temporal_weight=a.temporal_weight,motion_selection="fixed_label_alignment",flip_xy=a.flip_xy,hard_crop_weight=a.hard_crop_weight,ema_decay=a.ema_decay,initialization=init,full_val_every=a.full_val_every,scan_loss_weights=weights)
     if a.scan_weight_power!=1.:protocol['scan_weight_power']=a.scan_weight_power
     if any(s.recipe.get('sampling') for s in scans):
-        if not all(s.recipe.get('sampling')=='balanced_new_train_error_uniform' and s.recipe.get('encoding')==HALF_ENCODING for s in scans):raise ValueError('Mixed or unchecked train crop sampling/encoding')
-        protocol['bank_sampling']=dict(policy='balanced_new_train_error_uniform',encoding=HALF_ENCODING,
+        policy='combined_original_and_corrected_expanded' if a.additional_banks else 'balanced_new_train_error_uniform'
+        if not all(s.recipe.get('sampling')==policy and s.recipe.get('encoding')==HALF_ENCODING for s in scans):raise ValueError('Mixed or unchecked train crop sampling/encoding')
+        protocol['bank_sampling']=dict(policy=policy,encoding=HALF_ENCODING,
             origins_sha256={s.cid:hashlib.sha256(json.dumps([[int(x) for x in o] for o in origins[s.cid]],separators=(',',':')).encode()).hexdigest() for s in scans},
             seeds={s.cid:s.recipe['sampling_seed'] for s in scans})
     if a.coarse_guidance_checkpoint:protocol['coarse_guidance']=dict(checkpoint_sha256=hashlib.sha256(a.coarse_guidance_checkpoint.read_bytes()).hexdigest(),fine_scale=a.fine_guidance_scale,coarse_scale=a.coarse_guidance_scale,source='frozen_observed_image_coarse')
@@ -262,7 +266,7 @@ def main(a):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
-    p.add_argument('--provenance',type=Path,required=True);p.add_argument('--banks',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
+    p.add_argument('--provenance',type=Path,required=True);p.add_argument('--banks',type=Path,required=True);p.add_argument('--additional-banks',type=Path);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--epochs',type=int,default=100);p.add_argument('--steps',type=int,default=200);p.add_argument('--bank',type=int,default=24)
     p.add_argument('--targets',type=int,default=2);p.add_argument('--width',type=int,default=24);p.add_argument('--motion-width',type=int,default=12)
     p.add_argument('--architecture',choices=['mean','sequence','registration','dense_temporal'],default='mean')
