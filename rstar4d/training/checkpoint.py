@@ -23,6 +23,16 @@ def atomic_save(path,payload):
     os.replace(temporary,path)
 
 
+def checkpoint_alias(source, path):
+    path = Path(path)
+    if path.exists() and path.samefile(source):
+        return
+    temporary = path.with_name(path.name + '.link.tmp')
+    temporary.unlink(missing_ok=True)
+    os.link(source, temporary)
+    os.replace(temporary, path)
+
+
 def load_checkpoint(path,require_training=True):
     value=torch.load(path,map_location='cpu',weights_only=True)
     if not isinstance(value,dict) or value.get('schema_version')!=1 or 'state_dict' not in value:

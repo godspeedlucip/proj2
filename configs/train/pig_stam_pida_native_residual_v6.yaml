@@ -1,0 +1,75 @@
+seed: 2026
+device: cuda
+amp: true
+workers: 4
+threads: 4
+pin_memory: true
+log_every: 4
+model_profile: official_v1
+epochs:
+  '1': 60
+  '2': 120
+steps_per_epoch:
+  '1': 0
+  '2': 88
+learning_rate: 3.0e-05
+scheduler: poly
+poly_power: 0.9
+min_lr: 0.0
+clip_grad: 2.0
+loss:
+  kind: physical_ssim
+  ssim_weight: 0.05
+  l1_weight: 0.5
+  mse_weight: 6.0
+  window:
+  - 0.0
+  - 0.05
+  prior_gate_weight: 0.1
+  prior_flow_weight: 0.05
+  prior_warp_weight: 0.05
+  prior_common_weight: 2.0
+  prior_phase_weight: 1.0
+  prior_block:
+  - 4
+  - 16
+  - 16
+  prior_shift: 4
+  prior_z_shift: 2
+  prior_gate_target: current_warp
+selection_metric: psnr
+normalization:
+  scale: 0.02
+  offset: 0.0
+stage2_patches:
+- - 16
+  - 128
+  - 128
+validation_samples_per_case: 2
+small_volume: error
+min_valid_fraction: 0.5
+max_attempts: 64
+stam:
+  mode: joint
+  train_policy: joint_after_warmup
+  warmup_epochs: 6
+  freeze_during_pida_warmup: true
+  backbone_lr_ratio: 0.25
+  sam_checkpoint: null
+  z_chunk_size: 4
+  activation_checkpointing: true
+  lr_ratio: 0.2
+pida_da:
+  enabled: true
+  version: 6
+  temperature: 12.0
+  train_policy: stam
+  query_chunk_size: 256
+  plane_batch_size: 4
+  lr_ratio: 5.0
+epoch_protocol:
+  scan_fraction: 1.0
+  archive_epochs: true
+  stop_at_convergence: false
+  use_verified_manifest: true
+stage2_include_initial: true

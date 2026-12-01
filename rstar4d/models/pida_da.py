@@ -7,7 +7,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 
-FUSION_WEIGHT_NAMES = frozenset(f'conv5_2.conv{axis}.pida_weight' for axis in (1, 2, 3))
+FUSION_WEIGHT_NAMES = frozenset(f'conv{level}_2.conv{axis}.pida_weight' for level in (5, 6, 7) for axis in (1, 2, 3))
 
 
 def is_pida_parameter(name):
@@ -17,6 +17,36 @@ def is_pida_parameter(name):
 def architecture(config):
     if not config or not config.get('enabled'):
         return {'enabled': False}
+    if config.get('version', 1) in (2,3,4,5,6,7):
+        from .pida_v2 import SCALES
+        meta = {'enabled': True, 'version': config.get('version'), 'source': 'paper_DA_multiscale_adaptation',
+                'doi': '10.1016/j.apradiso.2025.112276', 'scales': [list(s) for s in SCALES],
+                'plane_axes': 'YX within each B,T,Z', 'prior_input': 'static_prior',
+                'ports': {'Q': 'independent_target_encoder+decoder_context',
+                          'K': 'independent_prior_encoder', 'V': 'prior_and_learned_texture_encoder',
+                          'F': 'STAM_context_decoder_at_each_scale'},
+                'selection': 'calibrated_cosine_with_geometry_top1',
+                'weight': 'same_score_softmax_fp32', 'temperature': config.get('temperature',12.),
+                'fusion': 'concat'}
+        if config.get('version') in (3,4,5,6,7):
+            meta.update(source='paper_FE_DA_FA_multiscale_adaptation', fusion='feature_residual',
+                        fa='conv+regular/shifted_window_attention+zero_init_residual',
+                        output_refinement='full_resolution_4D_prior_aggregation')
+        if config.get('version')==4:
+            meta.update(fusion='feature_residual_prior_flow',output_refinement='native_3D_prior_warp_from_DA_geometry+bounded_learned_blend+residual',
+                        fine_geometry='modulation_weighted_3x3_sample_centroid_and_selected_probability')
+        if config.get('version') in (5,6,7):
+            meta.update(fusion='feature_residual_multiref',fine_geometry='modulation_weighted_3x3_sample_centroid_and_selected_probability',
+                        output_refinement='native_3D_static_and_adjacent_state_DA+actual_warp_confidence+static_two_band_FA+residual',
+                        native_reference_match='local_cosine_soft_centroid_3x3x3_stride_2_4_4+learned_residual_offset',
+                        native_references=['static_prior','previous_host_state','next_host_state'],temporal_boundary='ordered_no_wrap')
+        if config.get('version') in (6,7):
+            meta.update(fusion='feature_residual_multiref_native_common_phase',
+                        output_refinement='native_3D_static_and_adjacent_state_DA+actual_warp_confidence+static_two_band_FA+common_phase_residual',
+                        native_residual='dual_target_prior_FE_multiscale_FA_common_UNet+zero_temporal_mean_phase_UNet',native_downsample_zyx=[1,2,2])
+        if config.get('version')==7:
+            meta.update(fusion='feature_residual_multiref_native_common_phase_norm',native_residual_blocks='he_initialized_groupnorm_residual_projection')
+        return meta
     return {
         'enabled': True,
         'version': 1,

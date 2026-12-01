@@ -159,11 +159,24 @@ def validate_split(rows,split):
     return {k:[str(v) for v in values] for k,values in split.items()}
 
 
-def validate_manifest(path,split=None,require_target=True,full=True):
+def validate_manifest(path,split=None,require_target=True,full=True,verified=None):
     rows=read_manifest(path)
+    records = None
+    if verified is not None:
+        audit = read_json(verified)
+        records = audit['files']
+        if sha256(path) != audit['manifest_sha256'] or set(records) != {r['case_id'] for r in rows}:
+            raise ValueError('Verified dataset audit does not match the manifest')
     for row in rows:
-        if not row.get('sha256') or sha256(row['path'])!=row['sha256']: raise ValueError(f'Data hash mismatch: {row["case_id"]}')
-        info=validate_case(row['path'],require_target,full)
+        if records is None:
+            if not row.get('sha256') or sha256(row['path'])!=row['sha256']: raise ValueError(f'Data hash mismatch: {row["case_id"]}')
+        else:
+            record = records[row['case_id']]
+            stat = Path(row['path']).stat()
+            identity = [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+            if record['sha256'] != row.get('sha256') or record['identity'] != identity:
+                raise ValueError(f'Verified dataset file changed: {row["case_id"]}')
+        info=validate_case(row['path'],require_target,full and records is None)
         row.update(info)
         if row.get('projections') and sha256(row['projections'])!=row.get('projections_sha256'):
             raise ValueError('Projection hash mismatch')

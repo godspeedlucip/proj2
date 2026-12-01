@@ -10,16 +10,21 @@ def train_defaults():
     return {'seed':2026,'device':'cuda','workers':0,'pin_memory':False,'log_every':10,'threads':4,
         'deterministic':False,'amp':True,'model_profile':'official_v1',
         'epochs':{'1':60,'2':30},'learning_rate':.00015,'milestones':{'1':[20,30,40],'2':[10,20,25]},
-        'gamma':.5,'scheduler':'multistep','min_lr':.00001,'betas':[.9,.999],'weight_decay':0.,
-        'loss':{'kind':'public_code','ssim_weight':.1,'window':[0.,.05]},
+        'gamma':.5,'scheduler':'multistep','poly_power':.9,'min_lr':.00001,'betas':[.9,.999],'weight_decay':0.,
+        'loss':{'kind':'public_code','ssim_weight':.1,'window':[0.,.05],'l1_weight':1.,'mse_weight':0.,
+                'prior_gate_weight':0.,'prior_flow_weight':0.,'prior_warp_weight':0.,'prior_common_weight':0.,'prior_phase_weight':0.,'prior_block':[4,16,16],'prior_shift':4,'prior_z_shift':2,'prior_gate_target':'ideal_shift'},
+        'selection_metric':'l1',
         'normalization':{'scale':.02,'offset':0.},
         'stage1_patch':[1,256,256],'stage2_patches':[[16,128,128],[32,96,96],[64,64,64]],
         'steps_per_epoch':{'1':0,'2':0},'validation_samples_per_case':1,
         'small_volume':'error','min_valid_fraction':.5,'max_attempts':32,
         'accumulation':1,'clip_grad':None,'temporal_roll':False,'init_weights':None,
         'stam':{'mode':'off','train_policy':'frozen','sam_checkpoint':None,
-                'warmup_epochs':10,'backbone_lr_ratio':.1,'z_chunk_size':1,'activation_checkpointing':True},
-        'pida_da':{'enabled':False,'query_chunk_size':256,'plane_batch_size':4,'train_policy':'stam'},
+                'warmup_epochs':10,'lr_ratio':1.,'backbone_lr_ratio':.1,'z_chunk_size':1,'activation_checkpointing':True,'freeze_during_pida_warmup':False},
+        'pida_da':{'enabled':False,'query_chunk_size':256,'plane_batch_size':4,'train_policy':'stam',
+                   'version':1,'temperature':12.,'lr_ratio':1.},
+        'epoch_protocol':{'scan_fraction':1.,'archive_epochs':False,'stop_at_convergence':False,
+                          'use_verified_manifest':False},
         'stage2_start_epoch':1,'stage2_include_initial':False}
 
 
@@ -50,7 +55,18 @@ def validate_train(cfg, stage=None):
     cfg=merge_strict(train_defaults(),cfg)
     if cfg['model_profile'] not in ('official_v1','pig_ordered_v1'): raise ValueError('Unknown model profile')
     if cfg['loss']['kind'] not in ('public_code','l1','physical_ssim'): raise ValueError('Unknown loss kind')
-    if cfg['scheduler'] not in ('multistep','cosine'): raise ValueError('Unknown scheduler')
+    if cfg['selection_metric'] not in ('l1','psnr'): raise ValueError('Unknown selection metric')
+    if any(not math.isfinite(cfg['loss'][k]) or cfg['loss'][k]<0 for k in ('l1_weight','mse_weight','ssim_weight','prior_gate_weight','prior_flow_weight','prior_warp_weight','prior_common_weight','prior_phase_weight')): raise ValueError('Invalid loss weights')
+    if len(cfg['loss']['prior_block'])!=3 or any(type(v) is not int or v<1 for v in cfg['loss']['prior_block']) or any(type(cfg['loss'][k]) is not int or cfg['loss'][k]<0 for k in ('prior_shift','prior_z_shift')):
+        raise ValueError('Invalid prior supervision block/shift')
+    if cfg['loss']['prior_gate_target'] not in ('ideal_shift','current_warp'):
+        raise ValueError('Invalid prior gate supervision target')
+    if any(cfg['loss'][k]>0 for k in ('prior_gate_weight','prior_flow_weight','prior_warp_weight')) and (stage not in (None,2) or not cfg['pida_da']['enabled'] or cfg['pida_da']['version'] not in (4,5,6,7)):
+        raise ValueError('Prior supervision requires PIDA v4/v5/v6/v7 Stage II')
+    if any(cfg['loss'][k]>0 for k in ('prior_common_weight','prior_phase_weight')) and (stage not in (None,2) or not cfg['pida_da']['enabled'] or cfg['pida_da']['version'] not in (6,7)):
+        raise ValueError('Native residual supervision requires PIDA v6/v7 Stage II')
+    if cfg['scheduler'] not in ('multistep','cosine','poly'): raise ValueError('Unknown scheduler')
+    if not math.isfinite(cfg['poly_power']) or cfg['poly_power'] <= 0: raise ValueError('poly_power must be positive')
     if cfg['small_volume'] not in ('error','pad'): raise ValueError('small_volume must be error or pad')
     if cfg['workers']<0 or cfg['threads']<1 or cfg['accumulation']<1: raise ValueError('Invalid worker/thread/accumulation count')
     if cfg['normalization']['scale']<=0 or cfg['learning_rate']<=0: raise ValueError('scale and learning_rate must be positive')
@@ -66,6 +82,7 @@ def validate_train(cfg, stage=None):
         if len(patch)!=3 or any(not isinstance(v,int) or v<1 for v in patch): raise ValueError('Invalid patch shape')
     if not cfg['stage2_patches']: raise ValueError('No Stage II patches')
     stam = cfg['stam']
+    if not math.isfinite(stam['lr_ratio']) or stam['lr_ratio'] <= 0: raise ValueError('Invalid STAM LR ratio')
     if stam['mode'] not in ('off', 'temporal_only', 'joint'):
         raise ValueError('Unknown stam.mode')
     if stam['mode'] != 'off' and stage == 1:
@@ -78,6 +95,10 @@ def validate_train(cfg, stage=None):
         raise ValueError('stam.z_chunk_size must be a nonnegative integer')
     if type(stam['activation_checkpointing']) is not bool:
         raise ValueError('stam.activation_checkpointing must be a boolean')
+    if type(stam['freeze_during_pida_warmup']) is not bool:
+        raise ValueError('stam.freeze_during_pida_warmup must be a boolean')
+    if stam['freeze_during_pida_warmup'] and (stam['train_policy']!='joint_after_warmup' or not cfg['pida_da']['enabled'] or cfg['pida_da']['version'] not in (4,5,6,7)):
+        raise ValueError('PIDA-only warmup requires PIDA v4/v5/v6/v7 and joint_after_warmup')
     if stam['mode'] != 'off' and stam['train_policy'] != 'frozen':
         ratio = stam['backbone_lr_ratio']
         if type(ratio) not in (int, float) or not math.isfinite(ratio) or ratio <= 0:
@@ -89,12 +110,19 @@ def validate_train(cfg, stage=None):
     else:
         stam['warmup_epochs'] = 0
     validate_pida(cfg['pida_da'], stam['mode'], stage)
+    protocol = cfg['epoch_protocol']
+    fraction = protocol['scan_fraction']
+    if type(fraction) not in (int, float) or not 0 < fraction <= 1:
+        raise ValueError('epoch_protocol.scan_fraction must be in (0, 1]')
+    for key in ('archive_epochs', 'stop_at_convergence', 'use_verified_manifest'):
+        if type(protocol[key]) is not bool:
+            raise ValueError(f'epoch_protocol.{key} must be a boolean')
     start = cfg['stage2_start_epoch']
     if type(start) is not int or not 1 <= start <= cfg['epochs']['2']:
         raise ValueError('stage2_start_epoch must be inside the Stage II epoch budget')
     if type(cfg['stage2_include_initial']) is not bool:
         raise ValueError('stage2_include_initial must be a boolean')
-    if (start != 1 or cfg['stage2_include_initial']) and stam['mode'] != 'off':
+    if (start != 1 or (cfg['stage2_include_initial'] and not (cfg['pida_da']['enabled'] and cfg['pida_da']['version'] in (2,3,4,5,6,7)))) and stam['mode'] != 'off':
         raise ValueError('Stage II control options require stam.mode=off')
     return cfg
 
@@ -105,6 +133,11 @@ def validate_pida(config, stam_mode, stage):
     for key in ('query_chunk_size', 'plane_batch_size'):
         if type(config[key]) is not int or config[key] < 0:
             raise ValueError(f'pida_da.{key} must be a nonnegative integer')
+    if config['version'] not in (1,2,3,4,5,6,7) or not math.isfinite(config['temperature']) or config['temperature'] <= 0:
+        raise ValueError('Invalid PIDA version or temperature')
+    if not math.isfinite(config['lr_ratio']) or config['lr_ratio'] <= 0: raise ValueError('Invalid PIDA LR ratio')
+    if config['version'] in (2,3,4,5,6,7) and config['train_policy'] != 'stam':
+        raise ValueError('PIDA v2 requires trainable fusion')
     if config['train_policy'] not in ('stam', 'pida_only'):
         raise ValueError('Unknown pida_da.train_policy')
     if config['enabled'] and (stage not in (None, 2) or stam_mode != 'joint'):

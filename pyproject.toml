@@ -13,7 +13,7 @@ dependencies = ["torch>=2.3,<3", "numpy>=1.23,<3", "scipy>=1.9", "h5py>=3.8", "P
 rstar4d = "rstar4d.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["rstar4d*"]
+include = ["rstar4d*", "validation*"]
 
 [tool.setuptools.package-data]
 "rstar4d" = ["provenance.json"]

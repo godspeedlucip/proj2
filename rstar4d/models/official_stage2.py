@@ -16,7 +16,7 @@ class convwithactivation(nn.Module):
         self.lrelu=nn.LeakyReLU(0.2, inplace=True)
         self.stride=stride
         self.out_ch=out_ch
-        
+
     def forward(self,x):
         [B,C,T,Z,Y,X]=x.shape
         x = x.view(B,C,T*Z,Y,X)
@@ -49,7 +49,7 @@ class convwithactivation4DRSTAR(nn.Module):
         self.in_ch=in_ch
         self.out_ch=out_ch
         self.ifrelu=ifrelu
-        
+
     def forward(self,x):
         [B,C,T,Z,Y,X]=x.shape
         x = self.conv1(x.view(B,C,T*Z,Y,X)).view(B,self.out_ch,T,Z,-1)+self.conv2(x.view(B,C,T,Z,-1))+self.conv3(x.view(B,C,T,Z,-1))
@@ -87,27 +87,27 @@ class myUNet(nn.Module):
         self.conv2=convwithactivation(cnum,2*cnum,kernel_size=[3,3,3],padding=[1,1,1],stride=[1,2,2],padding_mode='zeros')
         self.conv2_2=convwithactivation4DRSTAR(2*cnum,2*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
         self.conv2_3=convwithactivation4DRSTAR(2*cnum,2*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
-        
+
         self.conv3=convwithactivation(2*cnum,4*cnum,kernel_size=[3,3,3],padding=[1,1,1],stride=[1,2,2],padding_mode='zeros')
         self.conv3_2=convwithactivation4DRSTAR(4*cnum,4*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
         self.conv3_3=convwithactivation4DRSTAR(4*cnum,4*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
-        
+
         self.conv4=convwithactivation(4*cnum,8*cnum,kernel_size=[3,3,3],padding=[1,1,1],stride=[1,2,2],padding_mode='zeros')
         self.conv4_2=convwithactivation4DRSTAR(8*cnum,8*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
         self.conv4_3=convwithactivation4DRSTAR(8*cnum,8*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
-        
+
         self.conv5=upconvwithactivation(8*cnum,4*cnum,kernel_size=[3,3,3,3],stride=[1,1,1,1],padding=[1,1,1,1],scale_factor=[1,1,2,2])
         self.conv5_2=convwithactivation4DRSTAR(8*cnum,4*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
         self.conv5_3=convwithactivation4DRSTAR(4*cnum,4*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
-        
+
         self.conv6=upconvwithactivation(4*cnum,2*cnum,kernel_size=[3,3,3,3],stride=[1,1,1,1],padding=[1,1,1,1],scale_factor=[1,1,2,2])
         self.conv6_2=convwithactivation4DRSTAR(4*cnum,2*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
         self.conv6_3=convwithactivation4DRSTAR(2*cnum,2*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
-        
+
         self.conv7=upconvwithactivation(2*cnum,1*cnum,kernel_size=[3,3,3,3],stride=[1,1,1,1],padding=[1,1,1,1],scale_factor=[1,1,2,2])
         self.conv7_2=convwithactivation4DRSTAR(2*cnum,1*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
         self.conv7_3=convwithactivation4DRSTAR(1*cnum,1*cnum,kernel_size=[3,3,3,3],padding=[1,1,1,1],stride=[1,1,1,1])
-        
+
         ##output
         self.conv8=upconvwithactivation(1*cnum,1,kernel_size=[3,3,3,3],stride=[1,1,1,1],padding=[1,1,1,1],scale_factor=[1,2,1,1],ifrelu=0)
 
@@ -134,27 +134,42 @@ class myUNet(nn.Module):
         _, _, key = self._encode_to_conv3(prior)
         return key, self._refine_conv3(key)
 
-    def forward(self,x):
+    def forward(self,x,return_aux=False):
         source = x
         x, x1, query = self._encode_to_conv3(x)
         x2 = self._refine_conv3(query)
         x3=self.conv4(x2)
         x3=self.conv4_3(self.conv4_2(x3))+x3
-        
+
         if self.stam is not None:
             x3 = self.stam(x3)
         x3=self.conv5(x3)
+        pyramid = self.pida_da is not None and getattr(self.pida_da,'version',1)==2
+        pyramid_fa = self.pida_da is not None and getattr(self.pida_da,'version',1) in (3,4,5,6,7)
         if self.pida_da is None:
             skip = (x3, x2)
+        elif pyramid:
+            skip = (x3, x2, self.pida_da.forward_scale(source,x3,4))
+        elif pyramid_fa:
+            x3, _ = self.pida_da.forward_scale(source,x3,4)
+            skip = (x3,x2)
         else:
             key, value = self._prior_features(source)
             aligned = self.pida_da.forward_volume(query, key, value, x3)
             skip = (x3, x2 + aligned) if self.pida_da.fusion == 'residual' else (x3, x2, aligned)
         x3=self.conv5_3(self.conv5_2(torch.cat(skip,dim=1)))+x3
         x3=self.conv6(x3)
-        x3=self.conv6_3(self.conv6_2(torch.cat([x3,x1],dim=1)))+x3
+        if pyramid_fa: x3, _ = self.pida_da.forward_scale(source,x3,2)
+        skip = (x3,x1,self.pida_da.forward_scale(source,x3,2)) if pyramid else (x3,x1)
+        x3=self.conv6_3(self.conv6_2(torch.cat(skip,dim=1)))+x3
         x3=self.conv7(x3)
-        x3=self.conv7_3(self.conv7_2(torch.cat([x3,x],dim=1)))+x3
+        if pyramid_fa: x3, fine_aligned = self.pida_da.forward_scale(source,x3,1)
+        skip = (x3,x,self.pida_da.forward_scale(source,x3,1)) if pyramid else (x3,x)
+        x3=self.conv7_3(self.conv7_2(torch.cat(skip,dim=1)))+x3
         x3=self.conv8(x3)
-        
+        if return_aux:
+            if self.pida_da is None or getattr(self.pida_da,'version',1) not in (4,5,6,7): raise ValueError('Prior auxiliary outputs require PIDA v4/v5/v6/v7')
+            return self.pida_da.refine_output(source,x3,fine_aligned,return_aux=True)
+        if pyramid_fa: x3=self.pida_da.refine_output(source,x3,fine_aligned)
+
         return x3

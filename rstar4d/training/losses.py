@@ -43,7 +43,9 @@ def compute_loss(pred,target,valid,stage,config):
     if pred.shape!=target.shape or valid.shape!=target.shape: raise ValueError('Loss shape mismatch')
     count=int(valid.sum())
     if count==0: raise ValueError('No valid voxels in loss')
-    l1=(pred-target).abs()[valid].mean()
+    residual=(pred-target)[valid]
+    l1=residual.abs().mean()
+    mse=residual.square().mean()
     kind=config.get('kind','public_code'); weight=float(config.get('ssim_weight',.1))
     value=pred.sum()*0; windows=0
     if kind!='l1' and weight:
@@ -65,6 +67,6 @@ def compute_loss(pred,target,valid,stage,config):
             m=valid.reshape_as(p)
             value,windows=masked_ssim(p,q,m,data_range=hi-lo,require_xy=True)
         else: raise ValueError(f'Unknown loss {kind}')
-    total=l1+(weight*(1-value) if windows else 0.)
-    return {'total':total,'l1':l1,'ssim':value if windows else None,'ssim_windows':windows,
+    total=float(config.get('l1_weight',1.))*l1+float(config.get('mse_weight',0.))*mse+(weight*(1-value) if windows else 0.)
+    return {'total':total,'l1':l1,'mse':mse,'ssim':value if windows else None,'ssim_windows':windows,
             'skipped_ssim':bool(kind!='l1' and weight and not windows),'valid_count':count}

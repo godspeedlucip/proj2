@@ -28,9 +28,13 @@ def preview(path,cbct,prediction,target,window=(0.,.05)):
     canvas.save(path)
 
 
-def predict_manifest(checkpoint,manifest,out,split_name='test',mode='tiled',tile=(32,128,128),overlap=(16,64,64),device='cuda',amp=True,export=('h5',),split=None):
+def predict_manifest(checkpoint,manifest,out,split_name='test',mode='tiled',tile=(32,128,128),overlap=(16,64,64),device='cuda',amp=True,export=('h5',),split=None,global_calibration=None):
     ck=load_checkpoint(checkpoint,require_training=False); dev=select_device(device)
     if not all(k in ck for k in ['stage','model_profile','normalization','intensity_domain']): raise ValueError('Checkpoint lacks inference contracts')
+    checkpoint_sha=sha256(checkpoint);calibration=None;calibration_meta=None
+    if global_calibration is not None:
+        from .global_prior import load_global_calibration,apply_global_calibration
+        calibration,calibration_meta=load_global_calibration(global_calibration,checkpoint_sha,ck['normalization'],mode,tile,overlap)
     model = model_from_checkpoint(ck).to(dev)
     stam_structure = ck.get('stam', {}).get('architecture', {'mode': 'off'})
     pida_structure = ck.get('pida_da', {'enabled': False})
@@ -43,7 +47,7 @@ def predict_manifest(checkpoint,manifest,out,split_name='test',mode='tiled',tile
     if not rows: raise ValueError('No cases in requested inference split')
     out=Path(out).resolve()
     if out.exists() and any(out.iterdir()): raise FileExistsError('Prediction output must be empty')
-    out.mkdir(parents=True,exist_ok=True); records=[]; checkpoint_sha=sha256(checkpoint)
+    out.mkdir(parents=True,exist_ok=True); records=[]
     for row in rows:
         meta=row['metadata']
         if meta['normalization']!=ck['normalization'] or meta['intensity_domain']!=ck['intensity_domain']:
@@ -54,6 +58,7 @@ def predict_manifest(checkpoint,manifest,out,split_name='test',mode='tiled',tile
         with h5py.File(row['path'],'r') as f:
             start = time.perf_counter()
             predicted=predict_volume(model,f['cbct'],f['prior'],ck['normalization'],mode,tile,overlap,dev,amp)
+            if calibration is not None:predicted=apply_global_calibration(calibration,predicted,f['cbct'],f['prior'])
             inference_seconds = time.perf_counter() - start
             output_meta={**meta,'inference':{'mode':mode,'tile':list(tile),'overlap':list(overlap),'stage':ck['stage'],
                 'model_profile':ck['model_profile'],'checkpoint_sha256':checkpoint_sha,'source_sha256':row['sha256'],
@@ -63,6 +68,7 @@ def predict_manifest(checkpoint,manifest,out,split_name='test',mode='tiled',tile
                 'reference_search_domain':('full_plane' if mode == 'full' else 'within_tile_plane')
                                            if pida_structure['enabled'] else None,
                 'precision':'amp' if amp and dev.type == 'cuda' else 'fp32','seconds':inference_seconds}}
+            if calibration_meta is not None:output_meta['inference']['global_calibration']=calibration_meta
             with h5py.File(temp,'w') as dest:
                 dest.create_dataset('prediction',data=predicted,chunks=(1,min(predicted.shape[1],16),min(predicted.shape[2],128),min(predicted.shape[3],128)),compression='gzip',compression_opts=1)
                 dest.attrs['metadata_json']=json.dumps(output_meta,ensure_ascii=False)
@@ -80,6 +86,7 @@ def predict_manifest(checkpoint,manifest,out,split_name='test',mode='tiled',tile
             'source_metadata_hash':canonical_hash(meta),'mode':mode,'stam_mode':stam_structure['mode'],
             'pida_da_enabled':pida_structure['enabled'],
             'split_hash':split_hash,'inference_seconds':inference_seconds}
+        if calibration_meta is not None:record['global_calibration_sha256']=calibration_meta['sha256']
         records.append(record); atomic_jsonl(out/'manifest.jsonl',records)
         print(json.dumps({'case_id':row['case_id'],'prediction':str(path)},ensure_ascii=False),flush=True)
     return out/'manifest.jsonl'

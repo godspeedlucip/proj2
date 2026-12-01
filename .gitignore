@@ -11,3 +11,12 @@ __pycache__/
 /RSTAR4D.pdf
 
 /weights/
+
+# Local reconstruction, experiment and learned calibration artifacts.
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.npz
+*.npy
+*.log

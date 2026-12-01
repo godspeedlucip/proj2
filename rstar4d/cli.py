@@ -33,7 +33,7 @@ def parser():
             group=d.add_mutually_exclusive_group(); group.add_argument('--resume'); group.add_argument('--init-from-stage1'); group.add_argument('--init-from-stage2'); group.add_argument('--init-from-stam'); group.add_argument('--fork-from')
     d=sub.add_parser('infer'); d.add_argument('--checkpoint',required=True); d.add_argument('--manifest',required=True); d.add_argument('--out',required=True)
     d.add_argument('--split'); d.add_argument('--split-name',choices=['train','val','test','all'],default='test'); d.add_argument('--mode',choices=['full','tiled'],default='tiled')
-    d.add_argument('--tile',nargs=3,type=int,default=[32,128,128]); d.add_argument('--overlap',nargs=3,type=int,default=[16,64,64]); d.add_argument('--device',default='cuda'); d.add_argument('--fp32',action='store_true'); d.add_argument('--export',nargs='+',choices=['h5','tif','nii'],default=['h5'])
+    d.add_argument('--tile',nargs=3,type=int,default=[32,128,128]); d.add_argument('--overlap',nargs=3,type=int,default=[16,64,64]); d.add_argument('--device',default='cuda'); d.add_argument('--fp32',action='store_true'); d.add_argument('--export',nargs='+',choices=['h5','tif','nii'],default=['h5']); d.add_argument('--global-calibration',help='Frozen global prior residual artifact compatible with checkpoint')
     d=sub.add_parser('evaluate'); d.add_argument('--predictions',required=True); d.add_argument('--manifest',required=True); d.add_argument('--metric-config'); d.add_argument('--projection',action='store_true'); d.add_argument('--out',required=True)
     d.add_argument('--lv-annotations', help='JSONL with trusted, phase-labelled LV masks')
     d.add_argument('--lv-extractor', help='Frozen TorchScript model returning a binary LV mask')
@@ -75,6 +75,7 @@ def benchmark(config, stage, t, steps, weights=None):
     from .models.pida_da import FUSION_WEIGHT_NAMES, architecture as pida_architecture, is_pida_parameter
     from .training.trainer import make_optimizer, select_device
     from .training.losses import compute_loss
+    from .training.prior_supervision import has_prior_supervision,prior_supervision_loss
     from .utils.seed import seed_all
 
     if steps < 1 or t < 2:
@@ -143,8 +144,11 @@ def benchmark(config, stage, t, steps, weights=None):
         while updates < steps and overflows < 16:
             optimizer.zero_grad(set_to_none=True)
             with torch.cuda.amp.autocast() if use_amp else contextlib.nullcontext():
-                pred = forward_volume(model, x)
+                if has_prior_supervision(loss_config): pred,aux=forward_volume(model,x,return_aux=True)
+                else: pred=forward_volume(model,x)
             loss = compute_loss(pred, target, valid, stage, loss_config)['total']
+            if has_prior_supervision(loss_config):
+                loss=loss+prior_supervision_loss(aux,x[:,1:2],target,valid,loss_config)['total'];del aux
             if not torch.isfinite(loss):
                 raise FloatingPointError('Nonfinite benchmark loss')
             scaler.scale(loss).backward()
@@ -166,7 +170,7 @@ def benchmark(config, stage, t, steps, weights=None):
         peak_reserved = torch.cuda.max_memory_reserved(device) / 1024**3 if device.type == 'cuda' else None
         changed = {name for name, param in model.named_parameters() if not torch.equal(before[name], param.detach().cpu())}
         backbone_changed = any(not name.startswith('stam.') and not is_pida_parameter(name) for name in changed)
-        fusion_changed = bool(FUSION_WEIGHT_NAMES & changed)
+        fusion_changed = bool(FUSION_WEIGHT_NAMES & changed) or (pida.get('version') in (3,4,5,6,7) and any(name.startswith('pida_da.') and ('.fa.' in name or '.output_refiner.' in name) for name in changed))
         da_changed = any(name.startswith('pida_da.') for name in changed)
         projection_changed = 'stam.output_projection.weight' in changed
         sam_changed = any(name.startswith('stam.sam.') for name in changed)
@@ -174,6 +178,8 @@ def benchmark(config, stage, t, steps, weights=None):
                            if enabled else backbone_changed)
         if pida_only:
             expected_update = da_changed and all(name.startswith('pida_da.') for name in changed)
+        elif pida['enabled'] and stam.get('freeze_during_pida_warmup',False) and backbone_frozen:
+            expected_update = da_changed and fusion_changed and all(is_pida_parameter(name) for name in changed)
         elif pida['enabled']:
             expected_update = expected_update and fusion_changed and (da_changed or steps == 1)
         if updates != steps or not expected_update:
@@ -278,7 +284,7 @@ def dispatch(args):
     if command=='infer':
         from .inference.predict import predict_manifest
         return {'manifest':str(predict_manifest(args.checkpoint,args.manifest,args.out,args.split_name,args.mode,args.tile,args.overlap,
-            args.device,not args.fp32,args.export,args.split))}
+            args.device,not args.fp32,args.export,args.split,args.global_calibration))}
     if command=='evaluate':
         from .evaluation.report import evaluate_predictions
         cfg=load_config(args.metric_config,'metrics')

@@ -49,6 +49,48 @@ def attach_pida(model, config):
         raise ValueError('Model already has PIDA DA')
     arch = pida_architecture(config)
     reference = model.conv5_2.conv1.weight
+    if arch['version'] == 7:
+        from .pida_native_residual_v7 import PyramidPIDANormalizedResidual
+        model.pida_da = PyramidPIDANormalizedResidual(config['temperature'],config['query_chunk_size'],config['plane_batch_size']).to(
+            device=reference.device,dtype=reference.dtype)
+        model.train(model.training)
+        return
+    if arch['version'] == 6:
+        from .pida_native_residual_v6 import PyramidPIDANativeResidual
+        model.pida_da = PyramidPIDANativeResidual(config['temperature'],config['query_chunk_size'],config['plane_batch_size']).to(
+            device=reference.device,dtype=reference.dtype)
+        model.train(model.training)
+        return
+    if arch['version'] == 5:
+        from .pida_multiref_v5 import PyramidPIDAMultiRef
+        model.pida_da = PyramidPIDAMultiRef(config['temperature'],config['query_chunk_size'],config['plane_batch_size']).to(
+            device=reference.device,dtype=reference.dtype)
+        model.train(model.training)
+        return
+    if arch['version'] == 4:
+        from .pida_flow_v4 import PyramidPIDAFlow
+        model.pida_da = PyramidPIDAFlow(config['temperature'],config['query_chunk_size'],config['plane_batch_size']).to(
+            device=reference.device,dtype=reference.dtype)
+        model.train(model.training)
+        return
+    if arch['version'] == 3:
+        from .pida_fa_v3 import PyramidPIDAFA
+        model.pida_da = PyramidPIDAFA(config['temperature'],config['query_chunk_size'],config['plane_batch_size']).to(
+            device=reference.device,dtype=reference.dtype)
+        model.train(model.training)
+        return
+    if arch['version'] == 2:
+        from .pida_v2 import PyramidPIDA, SCALES
+        model.pida_da = PyramidPIDA(config['temperature'],config['query_chunk_size'],config['plane_batch_size']).to(
+            device=reference.device,dtype=reference.dtype)
+        for level, spec in zip((5,6,7),SCALES):
+            fusion = getattr(model,f'conv{level}_2')
+            channels = spec[2]
+            for name in ('conv1','conv2','conv3'):
+                setattr(fusion,name,PIDAInputConv(getattr(fusion,name),channels))
+            fusion.in_ch += channels
+        model.train(model.training)
+        return
     model.pida_da = PIDADeformableAttention(
         arch['channels'], config['query_chunk_size'], config['plane_batch_size'], arch['fusion']
     ).to(device=reference.device, dtype=reference.dtype)
@@ -71,7 +113,7 @@ def _pida_from_checkpoint(value):
     train_policy = 'pida_only' if metadata.get('fusion') == 'residual' else 'stam'
     saved_config = value.get('config', {}).get('pida_da', {})
     config = merge_strict(train_defaults()['pida_da'], saved_config, 'config.pida_da.')
-    expected = {'enabled': enabled, 'train_policy': train_policy}
+    expected = {'enabled': enabled, 'train_policy': train_policy, 'version': metadata.get('version',1)}
     if any(key in saved_config and config[key] != val for key, val in expected.items()):
         raise ValueError('Checkpoint pida_da architecture and config disagree')
     config.update(expected)
@@ -108,7 +150,7 @@ def initialize_stage2(model,state):
             p.requires_grad_(True)
 
 
-def forward_volume(model,x):
+def forward_volume(model,x,return_aux=False):
     if x.ndim!=6 or x.shape[1]!=2: raise ValueError('Expected [B,2,T,Z,Y,X]')
     if x.shape[2]<2: raise ValueError('At least two phases are required')
     b,c,t,z,y,w=x.shape
@@ -116,6 +158,10 @@ def forward_volume(model,x):
     pad=(0,(-w)%8,0,(-y)%8,0,pad_z)
     if any(pad):
         x=F.pad(x.reshape(b,c*t,z,y,w),pad,mode='replicate').reshape(b,c,t,z+pad_z,y+pad[3],w+pad[1])
+    if return_aux:
+        if model.stage!=2: raise ValueError('Auxiliary outputs require Stage II')
+        out,aux=model(x.contiguous(),return_aux=True)
+        return out[:,:,:,:z,:y,:w],{name:val[:,:,:,:z,:y,:w] for name,val in aux.items()}
     out=model(x.contiguous())
     return out[:,:,:,:z,:y,:w]
 

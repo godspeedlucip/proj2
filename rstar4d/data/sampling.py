@@ -8,7 +8,7 @@ from .contracts import validate_case
 
 
 class PatchDataset(Dataset):
-    def __init__(self,records,config,stage,epoch,length,samples=None):
+    def __init__(self,records,config,stage,epoch,length,samples=None,balanced_cases=False):
         records=sorted(records,key=lambda r:r['case_id'])
         self.records=records; self.config=config; self.stage=stage; self.epoch=epoch; self.length=length; self.samples=samples
         self.shapes={}; self.meta={}; self.animals=defaultdict(list)
@@ -23,14 +23,24 @@ class PatchDataset(Dataset):
             if info['metadata']['normalization']!=config['normalization']: raise ValueError('Data/training normalization mismatch')
             self.animals[str(r['animal_id'])].append(i)
         self.animal_ids=sorted(self.animals)
+        self.case_order = None
+        if balanced_cases:
+            if length < len(records):
+                raise ValueError('Balanced sampling requires at least one patch per selected scan')
+            rng = np.random.default_rng([config['seed'], stage, epoch, 8191])
+            self.case_order = rng.permutation(len(records))
 
     def __len__(self): return len(self.samples) if self.samples is not None else self.length
 
     def proposal(self,index,rng):
         if self.samples is not None:
             s=self.samples[index]; return self.by_id[s['case_id']],s['shape'],s['origin']
-        animal=self.animal_ids[int(rng.integers(len(self.animal_ids)))]; choices=self.animals[animal]
-        i=choices[int(rng.integers(len(choices)))]; shape=self.patches[int(rng.integers(len(self.patches)))]
+        if self.case_order is None:
+            animal=self.animal_ids[int(rng.integers(len(self.animal_ids)))]; choices=self.animals[animal]
+            i=choices[int(rng.integers(len(choices)))];
+        else:
+            i = self.case_order[index % len(self.case_order)]
+        shape=self.patches[int(rng.integers(len(self.patches)))]
         origin=[int(rng.integers(max(1,n-k+1))) for n,k in zip(self.shapes[i][1:],shape)]
         return i,shape,origin
 
