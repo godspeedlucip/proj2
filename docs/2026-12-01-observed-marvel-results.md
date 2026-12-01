@@ -1,0 +1,94 @@
+# Image-domain MARVEL: changes and verified results (2026-12-01)
+
+## Scope and constraints
+
+The latest RSTAR-STAM-PIDA network and its existing calibration were used as a
+frozen parent. All implementation changes are in this MARVEL repository;
+parent network code, weights and calibration were read only. Actual selected
+MARVEL training and inference accept only observed sparse phase CBCT volumes,
+static prior, frozen parent output, observed phase order, spacing and spatial
+coordinates. GT and the original fixed valid mask enter losses/metrics only.
+Neither projections, original time-window PAR, nor true source-phase PAR
+enter the selected model. Earlier projection/PAR studies remain historical
+diagnostics and are **not** the formal implementation or selected weights.
+
+The parent checkpoint SHA-256 is
+`d4170da22c99f6168d1b86bf52adfee8bf989323c2c52b153a1c3b169c9f3100`,
+calibration `8ebcb2f0ca001ed631a6348c7f009c0dcdeda631a6ba7ce095f97fb72497634d`.
+Both remained unchanged. The original scan split was retained: 44 train,
+6 validation, 13 test. The test set was not used for model/scale selection.
+
+## What changed
+
+1. Strict image-only crop/cache contracts (`observed_data.py`,
+   `pack_observed_banks.py`, `cache_observed_parent.py`), with provenance checks,
+   1,056 train crops and all 24 fixed validation crops. The full-image parent
+   replay uses the exact latest parent and its calibration. No diagnostic
+   arrays are read by the production network.
+2. New image-domain motion refiner (`observed_refiner.py`, `phase_refiner.py`).
+   A target-to-source displacement is predicted from observed image features,
+   bounded in physical millimetres, with self-phase identity. Multi-phase
+   parent/sparse images are warped, and an image-domain static-prior proxy is
+   formed; a shared and per-target residual U-Net corrects the frozen parent.
+   This is a MARVEL-inspired adaptation, not a strict PAR-based reproduction.
+3. Fixed supervision (`phase_refiner_loss` and `observed_loss`). The ROI is
+   not intersected with motion support; out-of-bounds corrections fall back
+   safely. Physical boundary, amplitude, spatial, phase and Jacobian
+   regularizers and training-only GT image alignment are tracked. Thus the
+   network cannot reduce the loss by moving a difficult region out of the ROI.
+   The historical legacy training route is not the selected pipeline.
+4. Crop/inference consistency: 16×64×64 supervised core, 8×16×16 halo; same
+   physical context at training and inference. Additional uniform shifted
+   tiling reduces tile-context sensitivity. Exact coverage is checked.
+5. Image-domain multiscale correction (`observed_coarse.py`): full-field
+   pooled observations and shared/phase residual heads complement local
+   motion/refinement. The selected model also tested ordered temporal context,
+   motion-label diagnostics, scan/crop weighting, EMA, and validation-only
+   residual-strength/ensemble selection. All official checkpoint comparisons
+   use fixed validation cases/all phases, not random one-scan validation.
+6. Complete paired image-volume evaluation (`evaluate_observed_refiner.py`,
+   `merge_phase_eval_v2.py`): same fixed metric support, physical intensity
+   scaling, scan-equal mean, exact checkpoint lock and all scan/phase checks.
+7. Experimental follow-up (`observed_stacked.py`,
+   `pack_observed_stacked_base.py`, `train_observed_stacked.py`,
+   `evaluate_observed_stacked.py`): a small identity-initialized additive image
+   residual layer atop the immutable first selected base. Its full training/
+   validation cache (44/6 scans, 1,080 crops) passed audit and an actual AMP
+   training step. This branch is experimental, NOT the verified result below.
+   Any future evaluation of the same 13 scans is a repeat; a new independent
+   cohort would be needed for a fresh held-out claim.
+
+## Locked selected model
+
+- Fine ensemble: mean architecture epoch 85 (weight .25), high-phase epoch 95
+  (.625), ordered-sequence epoch 25 (.125), fine residual strength .75.
+- Dense coarse architecture epoch 40, coarse residual strength .50.
+- Uniform original+shifted tilings, target batch 4, no XY flip inference.
+- Selected entirely on the complete validation set. See
+  `README-OBSERVED-MARVEL.md` and the local run
+  `runs/20261201_observed_no_par/FINAL_TEST_SELECTION.json` for exact SHA-256
+  lock. Checkpoints and run outputs are intentionally not committed.
+
+## Actual paired evaluation
+
+| Split / metric | Frozen parent | Parent + image-only MARVEL | Change |
+|---|---:|---:|---:|
+| Validation PSNR (6 scans / 61 phases) | 32.655751 | 33.581098 | +0.925348 dB |
+| First independent test PSNR (13 scans / 131 phases) | 32.428593 | 33.252240 | +0.823647 dB |
+| Test SSIM | 0.946550 | 0.954556 | +0.008005 |
+| Test MSE | 1.492431e-6 | 1.238834e-6 | -16.99% |
+| Test RMSE | 0.001208845 | 0.001100618 | -8.95% |
+
+All six validation and all thirteen test scans improved in PSNR; the test
+per-scan gains were 0.653–1.255 dB. Full validation gains were larger than
+previous unshifted fine+coarse validation (+0.777416 dB). This is a genuine
+improvement, but the requested +1 dB test target (absolute 33.428593 dB) was
+**not met**: gap 0.176353 dB. No test-case results were used to adjust the locked
+first model. 104 regression tests passed before the first independent test;
+the current source tree, including the experimental residual stack, passed
+107 regression tests before publication (16 existing dependency warnings).
+
+Local artifact locations (not published):
+`runs/20261201_observed_no_par/full_val_pure_image_shift_densecoarse/summary.json`,
+`runs/20261201_observed_no_par/full_test_pure_image_locked/summary.json`,
+`runs/20261201_observed_no_par/PROGRESS.md`.

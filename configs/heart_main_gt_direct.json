@@ -1,0 +1,31 @@
+{
+  "parent": "/data2/liuyang/proj_2/rstar-marvel/weights/frozen_stage2_parent.pt",
+  "dataset_kind": "heart_main_gt_direct",
+  "dataset": "/data2/liuyang/proj_2/rstar-marvel/data",
+  "ablation": {"use_stam": true, "use_pida": true},
+  "motion": {
+    "kind": "independent",
+    "revision": "114553c828b39c302907fde803c1f8a6f72fee9b",
+    "options": {"k": 12, "channels": [8, 16, 32, 64, 96, 128]},
+    "input": {"intensity_scale": 0.02, "par_multiplier": 12.0}
+  },
+  "patch_bank": {"patch_shape": [16, 64, 64], "count": 4, "seed": 2026, "min_valid_fraction": 0.5},
+  "training": {
+    "seed": 2026,
+    "threads": 4,
+    "learning_rate": 0.0001,
+    "scheduler": "poly",
+    "poly_exponent": 0.9,
+    "split_policy": "rstar4d_scan",
+    "scan_fraction": 0.1,
+    "patches_per_scan": 2,
+    "archive_epochs": true,
+    "convergence": {"minimum": 120, "window": 30, "relative": 0.02},
+    "final_loss": {"kind": "public_code", "ssim_weight": 0.1, "window": [0.0, 0.05]},
+    "schedule": [
+      {"epochs": 10, "prior_weight": 50.0, "final_weight": 0.0, "smooth_weight": 0.001},
+      {"epochs": 990, "prior_weight": 50.0, "final_weight": 1.0, "smooth_weight": 0.001}
+    ]
+  },
+  "inference": {"tile": [16, 64, 64], "overlap": [8, 32, 32], "amp": false}
+}

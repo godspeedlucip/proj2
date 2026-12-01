@@ -71,3 +71,63 @@ def test_prediction_records_selected_checkpoint_and_cache(tmp_path, monkeypatch)
     report = json.loads((Path(args.output) / "prediction.json").read_text(encoding="utf-8"))
     assert report["motion_checkpoint_sha256"] == sha256(checkpoint)
     assert report["cache_sha256"] == sha256(cache_metadata)
+
+
+def test_scan_policy_matches_frozen_parent_split_without_faking_animal_ids(tmp_path, monkeypatch):
+    names = ['t', 'v', 'x']
+    parent = SimpleNamespace(provenance={'data_snapshot': {
+        'cases': [{'case_id': name, 'animal_id': name} for name in names],
+        'split': {'train': ['t'], 'val': ['v'], 'test': ['x']},
+    }})
+    for name in ['target.npy', 'roi.npy']:
+        (tmp_path / name).write_bytes(b'fixture')
+    def case_at(path):
+        return SimpleNamespace(metadata=dict(animal_id='same_real_animal', case_id=path.name,
+                                             intensity_domain='mu'), metadata_path=tmp_path / 'target.npy')
+    monkeypatch.setattr(cli, 'CachedCase', case_at)
+    rows = {'train': [dict(cache='t', target='target.npy', roi='roi.npy')],
+            'validation': [dict(cache='v', target='target.npy', roi='roi.npy')],
+            'test': [dict(cache='x')]}
+    split, _ = cli._dataset(tmp_path, rows, parent, engineering_fixture=False, split_policy='rstar4d_scan')
+    assert split['train'][0]['animal_id'] == 'same_real_animal'
+    rows['validation'][0]['cache'] = 'x'
+    rows['test'][0]['cache'] = 'v'
+    with pytest.raises(ValueError, match='parent scan split'):
+        cli._dataset(tmp_path, rows, parent, engineering_fixture=False, split_policy='rstar4d_scan')
+
+
+def test_train_epoch_protocol_samples_archives_and_poly_lr(tmp_path, monkeypatch):
+    from rstar_marvel import train
+    adapter = torch.nn.Linear(1, 1)
+    adapter.source = 'test'
+    parent = torch.nn.Linear(1, 1).requires_grad_(False)
+    parent.normalization = {'scale': .02, 'offset': 0.}
+    monkeypatch.setattr(cli, 'load_parent', lambda *a, **kw: parent)
+    monkeypatch.setattr(cli, '_motion', lambda *a, **kw: adapter)
+    a = tmp_path / 'a.npy'
+    import numpy as np
+    np.save(a, [0.])
+    def row(i):
+        return SimpleNamespace(metadata={'case_id': i}), a, a
+    data = {'train': [row(f't{i}') for i in range(44)],
+            'validation': [row(f'v{i}') for i in range(6)], 'test': []}
+    monkeypatch.setattr(cli, '_dataset', lambda *a, **kw: ({}, data))
+    (tmp_path / 'data.json').write_text('{}')
+    monkeypatch.setattr(train, 'train_step', lambda *a, **kw: {'loss': 1.})
+    monkeypatch.setattr(train, 'losses', lambda *a, **kw: (torch.tensor(1.), {}))
+    def save(path, *a, **kw):
+        path.write_text(str(kw['epoch']))
+    monkeypatch.setattr(cli, 'save_motion', save)
+    config = {'parent': 'parent.pt', 'motion': {}, 'dataset': 'data.json',
+              'training': {'seed': 2026, 'learning_rate': .001, 'scan_fraction': .1,
+                           'scheduler': 'poly', 'schedule': [dict(epochs=3, prior_weight=1., final_weight=1., smooth_weight=0.)],
+                           'archive_epochs': True}}
+    out = tmp_path / 'train'
+    cli._train(SimpleNamespace(device='cpu', engineering_fixture=True, output=out, resume=None), config, tmp_path)
+    records = [json.loads((out / f'epoch_{ep:04d}.json').read_text()) for ep in range(1, 4)]
+    assert all(len(r['updates']) == 5 and len(r['validation_cases']) == 1 for r in records)
+    assert records[0]['updates'] != records[1]['updates']
+    assert records[0]['learning_rate'] == .001
+    assert records[1]['learning_rate'] == pytest.approx(.001 * (2/3)**.9)
+    assert all((out / 'checkpoints' / f'epoch_{ep:04d}.pt').is_file() for ep in range(1, 4))
+    assert json.loads((out / 'status.json').read_text())['completed_epoch'] == 3

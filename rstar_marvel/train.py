@@ -41,7 +41,7 @@ def losses(adapter, parent, case, target, roi, *, prior_weight, final_weight, sm
     target = torch.as_tensor(target, dtype=prior.dtype, device=prior.device)
     roi = torch.as_tensor(roi, dtype=torch.bool, device=prior.device)
     if target.shape != prior.shape or roi.shape != target.shape or not bool(torch.isfinite(target).all()):
-        raise ValueError("Target and ROI must match ten finite target phases")
+        raise ValueError("Target and ROI must match all finite target phases")
     valid = roi & support
     if not bool(valid.any()):
         raise ValueError("No valid supervised ROI voxels remain")

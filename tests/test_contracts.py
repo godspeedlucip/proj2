@@ -36,3 +36,18 @@ def test_rejects_duplicate_and_inconsistent_views(ids, times, angles):
 def test_parent_rejects_wrong_architecture(data, message):
     with pytest.raises(ValueError, match=message):
         validate_parent(data)
+
+
+def test_cached_case_accepts_all_eleven_actual_phases(tmp_path):
+    import json
+    from rstar_marvel.bridge import Grid
+    from rstar_marvel.cache import CachedCase
+    from dataclasses import asdict
+    grid = Grid.diagonal((2, 3, 4), (1., 1., 1.))
+    metadata = dict(schema_version=1, phases=list(range(1,12)), case_id='t11', animal_id='pig',
+                    grid=asdict(grid), calibration={}, intensity_domain='mu')
+    (tmp_path / 'cache.json').write_text(json.dumps(metadata))
+    np.save(tmp_path/'sparse_fdk.npy', np.ones((11, *grid.shape), dtype=np.float32))
+    case = CachedCase(tmp_path)
+    assert case.phases == tuple(range(1,12))
+    assert case.sparse_fdk.shape == (11,*grid.shape)

@@ -45,8 +45,9 @@ class TigreFDK:
         if fov_radius_yx_mm is not None:
             if len(fov_radius_yx_mm) != 2 or min(fov_radius_yx_mm) <= 0:
                 raise ValueError("Field-of-view radii require positive YX millimeters")
-            y, x = [(np.arange(n) - (n - 1) / 2) * d for n, d in
-                    zip(self.geometry.nVoxel[1:], self.geometry.dVoxel[1:])]
+            # Patch geometries retain the scanner's physical FOV center, not the patch center.
+            y, x = [(np.arange(n) - (n - 1) / 2) * d + center for n, d, center in
+                    zip(self.geometry.nVoxel[1:], self.geometry.dVoxel[1:], self.geometry.offOrigin[1:])]
             ry, rx = fov_radius_yx_mm
             self.mask = (y[:, None] / ry) ** 2 + (x[None, :] / rx) ** 2 <= 1
 
@@ -111,6 +112,7 @@ class TigreFDK:
     def backproject(self, weighted, indices):
         from tigre.utilities.Atb import Atb
 
+        indices = np.asarray(indices, dtype=int)
         if len(indices) == 0:
             return np.zeros(tuple(self.geometry.nVoxel), dtype=np.float32)
         result = Atb(weighted.projections[indices], copy.deepcopy(self.geometry),

@@ -19,7 +19,7 @@ def compose_case(adapter, case, *, training=False):
     device = _device(adapter)
     raw = torch.as_tensor(case.full_fdk, dtype=torch.float32, device=device)
     prior, support, velocities = [], [], []
-    for phase in TARGET_PHASES:
+    for phase in getattr(case, "phases", TARGET_PHASES):
         short_fdk, spar, contributions = case.target(phase)
         fields, velocity = adapter.fields(torch.as_tensor(short_fdk, dtype=raw.dtype, device=device),
                                          torch.as_tensor(spar, dtype=raw.dtype, device=device), case.grid)

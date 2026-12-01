@@ -14,12 +14,20 @@ from .tigre_fdk import TigreFDK
 from .windows import ShortScan, TARGET_PHASES, select_windows
 
 
+def _phase_axis(phases):
+    phases = tuple(phases)
+    if len(phases) not in (10, 11) or any(type(p) is not int or p < 1 for p in phases) or tuple(sorted(set(phases))) != phases:
+        raise ValueError("Expected the ten or eleven actual ordered phase labels")
+    return phases
+
+
 def prepare_case(manifest_path, output, *, audit=False):
     acquisition = Acquisition.load(manifest_path)
     spec = acquisition.metadata["geometry"]
     scan = ShortScan(**spec["short_scan"]) if "short_scan" in spec else ShortScan.centered_cone(
         spec["detector_shape_vu"][1] * spec["detector_spacing_vu_mm"][1], spec["dsd_mm"])
-    windows = select_windows(acquisition.views, scan, TARGET_PHASES, acquisition.gates)
+    phases = _phase_axis(acquisition.metadata.get("target_phases", TARGET_PHASES))
+    windows = select_windows(acquisition.views, scan, phases, acquisition.gates)
     root = Path(output)
     root.mkdir(parents=True, exist_ok=False)
     inventory = {**acquisition.inventory(), "short_scan": asdict(scan), "windows": [asdict(w) for w in windows]}
@@ -37,13 +45,13 @@ def prepare_case(manifest_path, output, *, audit=False):
         sparse = np.load(Path(manifest_path).parent / sparse_path, mmap_mode="r", allow_pickle=False)
     else:
         labels = acquisition.views.labels
-        if labels is None or any(np.count_nonzero(labels == phase) < 2 for phase in TARGET_PHASES):
-            raise ValueError("Supply original calibrated sparse FDK or eligible sparse view labels for all ten phases")
+        if labels is None or any(np.count_nonzero(labels == phase) < 2 for phase in phases):
+            raise ValueError("Supply original calibrated sparse FDK or eligible sparse view labels for all actual phases")
         sparse = np.stack([calibration(backend.direct(acquisition.projections[labels == phase],
                                                      acquisition.views.angles_rad[labels == phase], short=False))
-                           for phase in TARGET_PHASES])
-    if sparse.shape != (len(TARGET_PHASES), *grid.shape) or not np.isfinite(sparse).all():
-        raise ValueError("Sparse FDK must be a finite calibrated [10,Z,Y,X] tensor")
+                           for phase in phases])
+    if sparse.shape != (len(phases), *grid.shape) or not np.isfinite(sparse).all():
+        raise ValueError("Sparse FDK must be a finite calibrated [T,Z,Y,X] tensor")
     np.save(root / "sparse_fdk.npy", np.asarray(sparse, dtype=np.float32))
 
     for window in windows:
@@ -60,7 +68,7 @@ def prepare_case(manifest_path, output, *, audit=False):
             np.save(directory / "full_sum_error.npy", target.full_error_map)
         _json(directory / "metadata.json", data)
     _json(root / "cache.json", {"schema_version": 1, "case_id": acquisition.case_id,
-                                "animal_id": acquisition.animal_id, "phases": TARGET_PHASES,
+                                "animal_id": acquisition.animal_id, "phases": phases,
                                 "input_manifest_sha256": sha256(manifest_path), "grid": asdict(grid),
                                 "calibration": asdict(calibration), "raw_intensity_domain": recon.intensity_domain,
                                 "intensity_domain": acquisition.metadata.get("calibrated_intensity_domain",
@@ -74,12 +82,14 @@ def _json(path, data):
 
 
 class CachedCase:
-    def __init__(self, root):
+    def __init__(self, root, *, cache_arrays=False):
         self.root = Path(root)
+        self._resident = {} if cache_arrays else None
         self.metadata_path = self.root / "cache.json"
         self.metadata = json.loads(self.metadata_path.read_text(encoding="utf-8"))
-        if self.metadata.get("schema_version") != 1 or tuple(self.metadata["phases"]) != TARGET_PHASES:
-            raise ValueError("Inference requires a complete ten-phase cache")
+        if self.metadata.get("schema_version") != 1:
+            raise ValueError("Inference requires a versioned phase cache")
+        self.phases = _phase_axis(self.metadata["phases"])
         self.grid = Grid(**self.metadata["grid"])
         self.calibration = Calibration(**self.metadata["calibration"])
 
@@ -89,16 +99,20 @@ class CachedCase:
 
     @property
     def sparse_fdk(self):
-        return self._array("sparse_fdk.npy", (10, *self.grid.shape))
+        return self._array("sparse_fdk.npy", (len(self.phases), *self.grid.shape))
 
     def _array(self, path, shape):
-        result = np.load(self.root / path, mmap_mode="c", allow_pickle=False)
+        if self._resident is not None and path in self._resident:
+            return self._resident[path]
+        result = np.load(self.root / path, mmap_mode="c" if self._resident is None else None, allow_pickle=False)
         if result.shape != shape or result.dtype.kind != "f":
             raise ValueError(f"Cache array {path} does not match the expected shape or dtype")
+        if self._resident is not None:
+            self._resident[path] = result
         return result
 
     def target(self, phase):
-        if phase not in TARGET_PHASES:
+        if phase not in self.phases:
             raise ValueError("Unexpected target phase")
         prefix = f"phase_{phase:02d}"
         return (

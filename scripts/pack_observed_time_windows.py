@@ -1,0 +1,18 @@
+"""Pack the previous MARVEL contiguous time-window observations only."""
+import argparse,fcntl,json,os,time
+from pathlib import Path
+from rstar_marvel.observed_data import DATA_ROOT,ObservedBank
+from rstar_marvel.observed_time_windows import pack_time_window_bank
+
+def main(a):
+    p=json.loads(a.provenance.read_text());sp=json.loads((DATA_ROOT/'scan_split.json').read_text())
+    for s in ('val','train'):
+        for cid in sp[s]:
+            st=time.monotonic();b=ObservedBank(a.banks/f'{cid}.h5',p)
+            if b.cid!=cid or b.split!=s:raise ValueError('Wrong split')
+            out=a.out/f'{cid}.h5';q=pack_time_window_bank(b,DATA_ROOT/'cases'/cid,DATA_ROOT/'patch_cache',out,p)
+            print('PACK ORIGINAL WINDOWS',s,cid,len(q.origins),round(out.stat().st_size/1e6,1),'MB',round(time.monotonic()-st,1),'s',flush=True)
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--provenance',type=Path,required=True);p.add_argument('--banks',type=Path,required=True);p.add_argument('--out',type=Path,required=True);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
+    with(a.out/'pack.lock').open('a') as f:
+        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);(a.out/'pack.pid').write_text(str(os.getpid()));main(a)
