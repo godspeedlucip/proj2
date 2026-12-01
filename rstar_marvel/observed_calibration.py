@@ -98,3 +98,26 @@ def choose_multi_residual_scales(moments,candidates=(0,.25,.5,.75,1.,1.25,1.5,1.
         gains.append(10*np.log10(.05**2/np.maximum(mse,1e-30))-base);bases.append(base)
     gain=np.stack(gains).mean(0);i=int(np.argmax(gain))
     return dict(scales=w[i].tolist(),gain_db=float(gain[i]),baseline_psnr_db=float(np.mean(bases)),psnr_db=float(np.mean(bases)+gain[i]),per_scan_gain=[float(x[i]) for x in gains],candidates=len(w))
+
+
+def choose_joint_candidate_weights(moments,fine_count,incumbent,step=.125):
+    """Bounded validation-only search including an exact incumbent.
+
+    Fine models contribute nonnegative additive residual coefficients with
+    total <=1.5. The remaining one or two full-field residuals each have a
+    bounded strength <=1.25. The incumbent is retained even when it lies off
+    the grid, so a new candidate cannot win merely by rounding the baseline.
+    """
+    if not moments or not 1<=fine_count<=4 or step<=0:raise ValueError('Invalid joint candidate search')
+    k=len(moments[0]['b']);extra=k-fine_count;inc=np.asarray(incumbent,np.float64)
+    if extra not in (1,2) or inc.shape!=(k,) or (inc<0).any() or not 0<inc[:fine_count].sum()<=1.5+1e-8 or (inc[fine_count:]>1.25).any():raise ValueError('Invalid incumbent')
+    grid=np.arange(0,1.5+step/2,step);coarse=np.arange(0,1.25+step/2,step)
+    f=[v for v in itertools.product(grid,repeat=fine_count) if 0<sum(v)<=1.5+1e-8]
+    w=np.asarray([(*v,*q) for v in f for q in itertools.product(coarse,repeat=extra)],np.float64)
+    w=np.vstack((inc[None],w));gains=[];bases=[]
+    for m in moments:
+        b=np.asarray(m['b'],np.float64);c=np.asarray(m['c'],np.float64)
+        if b.shape!=(k,) or c.shape!=(k,k) or m['n']<=0 or m['a']<=0:raise ValueError('Invalid joint moments')
+        mse=(m['a']+2*w@b+np.einsum('bi,ij,bj->b',w,c,w))/m['n'];base=10*np.log10(.05**2/(m['a']/m['n']));bases.append(base);gains.append(10*np.log10(.05**2/np.maximum(mse,1e-30))-base)
+    gain=np.stack(gains).mean(0);i=int(np.argmax(gain));coef=w[i];scale=float(coef[:fine_count].sum())
+    return dict(coefficients=coef.tolist(),fine_weights=(coef[:fine_count]/scale).tolist(),fine_scale=scale,coarse_scales=coef[fine_count:].tolist(),gain_db=float(gain[i]),incumbent_gain_db=float(gain[0]),gain_over_incumbent_db=float(gain[i]-gain[0]),baseline_psnr_db=float(np.mean(bases)),psnr_db=float(np.mean(bases)+gain[i]),per_scan_gain=[float(x[i]) for x in gains],candidates=len(w))

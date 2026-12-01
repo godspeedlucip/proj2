@@ -128,6 +128,8 @@ def main(a):
     if a.warmup and not motion:raise ValueError('No motion warmup without motion')
     if bool(a.coarse_guidance_checkpoint)!=bool(a.coarse_guidance_banks) or (a.coarse_guidance_checkpoint and (a.warmup or not 0<a.fine_guidance_scale<=2 or not 0<=a.coarse_guidance_scale<=2)):
         raise ValueError('Coarse guidance requires joint training and explicit valid strengths')
+    if bool(a.aniso_guidance_checkpoint)!=bool(a.aniso_guidance_banks) or (a.aniso_guidance_checkpoint and (not a.coarse_guidance_checkpoint or not 0<=a.aniso_guidance_scale<=2)):
+        raise ValueError('Anisotropic guidance requires frozen coarse guidance')
     opt=torch.optim.AdamW([{'params':motion_params,'lr':a.lr},{'params':recon_params,'lr':a.lr}],weight_decay=1e-5)
     sched=torch.optim.lr_scheduler.LambdaLR(opt,lambda e:max(.02,(1-min(e,a.epochs)/a.epochs)**.9))
     scaler=torch.cuda.amp.GradScaler()
@@ -138,7 +140,13 @@ def main(a):
                   shared_weight=a.shared_weight,prior_weight=a.prior_weight,alignment_weight=a.alignment_weight,
                   temporal_weight=a.temporal_weight,motion_selection="fixed_label_alignment",flip_xy=a.flip_xy,hard_crop_weight=a.hard_crop_weight,ema_decay=a.ema_decay,initialization=init,full_val_every=a.full_val_every,scan_loss_weights=weights)
     if a.scan_weight_power!=1.:protocol['scan_weight_power']=a.scan_weight_power
+    if any(s.recipe.get('sampling') for s in scans):
+        if not all(s.recipe.get('sampling')=='balanced_new_train_error_uniform' for s in scans):raise ValueError('Mixed undocumented crop sampling')
+        protocol['bank_sampling']=dict(policy='balanced_new_train_error_uniform',encoding='float16_images_bool_fixed_mask',
+            origins_sha256={s.cid:hashlib.sha256(json.dumps([[int(x) for x in o] for o in origins[s.cid]],separators=(',',':')).encode()).hexdigest() for s in scans},
+            seeds={s.cid:s.recipe['sampling_seed'] for s in scans})
     if a.coarse_guidance_checkpoint:protocol['coarse_guidance']=dict(checkpoint_sha256=hashlib.sha256(a.coarse_guidance_checkpoint.read_bytes()).hexdigest(),fine_scale=a.fine_guidance_scale,coarse_scale=a.coarse_guidance_scale,source='frozen_observed_image_coarse')
+    if a.aniso_guidance_checkpoint:protocol['coarse_guidance'].update(aniso_checkpoint_sha256=hashlib.sha256(a.aniso_guidance_checkpoint.read_bytes()).hexdigest(),aniso_scale=a.aniso_guidance_scale,source='frozen_observed_image_coarse_mixture')
     if teachers:protocol['motion_supervision']=dict(schema=MOTION_LABEL_SCHEMA,source='train_GT_images_only_loss_targets',sha256=teacher_hashes,warmup_weight=a.teacher_weight,joint_weight=a.teacher_joint_weight,joint_fraction=a.teacher_joint_fraction)
     if motion_init:protocol['motion_initialization']=motion_init
     a.out.mkdir(parents=True,exist_ok=True);start=1;best=-float('inf');best_prior=-float('inf');ema=None
@@ -158,9 +166,13 @@ def main(a):
     for i,s in enumerate(vs):
         s.preload(s.fixed);print('PRELOAD VAL',i+1,len(vs),s.cid,flush=True)
     guidance=None
+    effective_coarse_scale=a.coarse_guidance_scale
     if a.coarse_guidance_checkpoint:
-        guidance=build_guidance(a.coarse_guidance_checkpoint,a.coarse_guidance_banks,scans+vs,{**origins,**{s.cid:s.fixed for s in vs}},p,split)
-    def vscore(m,**kw):return validate(m,vs,guidance=guidance,fine_scale=a.fine_guidance_scale,coarse_scale=a.coarse_guidance_scale,**kw)
+        extra={}
+        if a.aniso_guidance_checkpoint:
+            extra=dict(aniso_checkpoint=a.aniso_guidance_checkpoint,aniso_dir=a.aniso_guidance_banks,old_scale=a.coarse_guidance_scale,aniso_scale=a.aniso_guidance_scale);effective_coarse_scale=1.
+        guidance=build_guidance(a.coarse_guidance_checkpoint,a.coarse_guidance_banks,scans+vs,{**origins,**{s.cid:s.fixed for s in vs}},p,split,**extra)
+    def vscore(m,**kw):return validate(m,vs,guidance=guidance,fine_scale=a.fine_guidance_scale,coarse_scale=effective_coarse_scale,**kw)
     crop_probs={s.cid:crop_sampling_weights(s,origins[s.cid],a.hard_crop_weight) for s in scans} if a.hard_crop_weight else {}
     if start==1 and a.warmup:
         v=vscore(model,full=True,motion=motion,refine=False,target_batch=a.targets)
@@ -201,8 +213,8 @@ def main(a):
                 v=sample['valid'].float()
                 shared_target=None if warming else ((sample['target']-sample['parent'])*v).sum(0)/v.sum(0).clamp_min(1)
                 if guided is not None:
-                    pred=compose_guided_prediction(sample['parent'][ids],pred,guided[ids],a.fine_guidance_scale,a.coarse_guidance_scale)
-                    shared_target=guided_shared_target(sample['target'],sample['parent'],guided,sample['valid'],a.fine_guidance_scale,a.coarse_guidance_scale)
+                    pred=compose_guided_prediction(sample['parent'][ids],pred,guided[ids],a.fine_guidance_scale,effective_coarse_scale)
+                    shared_target=guided_shared_target(sample['target'],sample['parent'],guided,sample['valid'],a.fine_guidance_scale,effective_coarse_scale)
                 loss,rep=observed_loss(pred,aux,sample['target'][ids],roi,spacing=sample['spacing'],
                     source_gt=sample['target'] if motion else None,shared_target=shared_target,
                     prior_weight=0. if warming else a.prior_weight,alignment_weight=1. if warming else a.alignment_weight,
@@ -259,6 +271,7 @@ if __name__=='__main__':
     p.add_argument('--temporal-weight',type=float,default=.1);p.add_argument('--ema-decay',type=float,default=0.);p.add_argument('--flip-xy',action='store_true');p.add_argument('--hard-crop-weight',type=float,default=0.);p.add_argument('--seed',type=int,default=2026)
     p.add_argument('--scan-weight-power',type=float,default=1.)
     p.add_argument('--coarse-guidance-checkpoint',type=Path);p.add_argument('--coarse-guidance-banks',type=Path);p.add_argument('--fine-guidance-scale',type=float,default=.75);p.add_argument('--coarse-guidance-scale',type=float,default=.5)
+    p.add_argument('--aniso-guidance-checkpoint',type=Path);p.add_argument('--aniso-guidance-banks',type=Path);p.add_argument('--aniso-guidance-scale',type=float,default=.25)
     p.add_argument('--full-val-every',type=int,default=5);p.add_argument('--smoke',action='store_true');p.add_argument('--subset-json',type=Path)
     p.add_argument('--resume',action='store_true');p.add_argument('--initialize-from',type=Path);p.add_argument('--initialize-motion-from',type=Path);p.add_argument('--no-motion',action='store_true')
     p.add_argument('--teacher-banks',type=Path);p.add_argument('--teacher-weight',type=float,default=.02);p.add_argument('--teacher-joint-weight',type=float,default=.005);p.add_argument('--teacher-joint-fraction',type=float,default=.25)

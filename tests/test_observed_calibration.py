@@ -42,3 +42,13 @@ def test_multi_residual_moments_recovers_three_complementary_strengths():
     y=p+.5*ds[0]+ds[1]+.25*ds[2];mask=np.ones_like(p,dtype=bool)
     r=choose_multi_residual_scales([multi_residual_moments(p,ds,y,mask)],candidates=(0,.25,.5,1.))
     assert r['scales']==[.5,1.,.25]
+
+
+def test_joint_candidate_search_preserves_incumbent_and_bounds():
+    from rstar_marvel.observed_calibration import choose_joint_candidate_weights
+    # Independent residual directions: best nonnegative coefficients (.5,.5,.25).
+    m={'a':10.,'b':[-2.,-2.,-1.], 'c':[[4.,0.,0.],[0.,4.,0.],[0.,0.,4.]],'n':100}
+    r=choose_joint_candidate_weights([m],fine_count=2,incumbent=[.5,.25,.25])
+    assert r['coefficients']==[.5,.5,.25]
+    assert r['gain_over_incumbent_db']>0
+    assert abs(sum(r['fine_weights'])-1.)<1e-12

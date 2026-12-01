@@ -122,3 +122,31 @@ New experimental methods remain separate from the verified first-test model:
 
 All 112 repository tests passed after these additions (16 dependency
 warnings). The first independent test result and its exact lock are unchanged.
+
+### Full-data coarse/fine follow-up and sampling expansion
+
+The full 44-train/6-val anisotropic branch finished 45 epochs, after an audit
+of all 509 source phase volumes. Epoch 20 improved fixed-patch PSNR by
+0.563506 dB as a standalone correction and +0.065987 dB over the existing
+local base with the old coarse component replaced. The full-data fine model
+trained with frozen coarse guidance reached +0.882814 dB on fixed validation
+as a single fine model plus coarse. Joint fixed-validation covariance of
+the two new checkpoints and prior fine candidates selected weights
+`0.25*sequence-e25 + 0.50*guided-e25 + 0.125*old-coarse-e40 +
+0.50*aniso-e20` as additive residual coefficients, giving +1.054771 dB on
+the fixed validation patches versus +0.889054 dB for the exact incumbent.
+This is **screening evidence only**, not a complete validation or test result.
+The full-volume six-scan validation is being evaluated with these locked
+weights and the same shifted fine tiling.
+
+The optional mixed guidance and expanded crop sampler are experimental:
+`observed_sampling.py` selects 20 genuinely new train-only crop origins per
+scan, plus the original four fixed crops, with a balanced hard-error/uniform
+distribution. Error labels only guide training sampling, never inputs.
+Image fields are stored compactly and original validation banks remain
+identical. The mixed guidance uses frozen isotropic and anisotropic image
+corrections in the final reconstruction objective; its actual AMP backward
+test was finite with full fixed ROI coverage. The new evaluator explicitly
+labels any future repeat of the first test and requires complete validation
+improvement before allowing it. Current regression: 114 passed, 16 dependency
+warnings. The first independent test remains the only actual test result.

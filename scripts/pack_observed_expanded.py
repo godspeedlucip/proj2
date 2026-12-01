@@ -1,0 +1,38 @@
+"""Build distinct balanced training crops using train-label error for sampling only."""
+from __future__ import annotations
+import argparse,fcntl,hashlib,json,os,time
+from pathlib import Path
+import h5py,numpy as np
+from rstar_marvel.observed_data import DATA_ROOT,ObservedScan,ObservedBank
+from rstar_marvel.observed_aniso import ANISO_FACTOR,AnisoBank
+from rstar_marvel.observed_sampling import choose_expanded_origins,write_expanded_bank
+from rstar_marvel.phase_data_v2 import CACHE_ROOT
+
+
+def main(a):
+    p=json.loads(a.provenance.read_text());sp=json.loads((DATA_ROOT/'scan_split.json').read_text())
+    if a.part==0:
+        for c in sp['val']:
+            src=(a.original_banks/f'{c}.h5').resolve();dst=a.out/f'{c}.h5'
+            b=ObservedBank(src,p)
+            if b.split!='val':raise ValueError('Wrong validation bank')
+            if not dst.exists():dst.symlink_to(src)
+            if dst.resolve()!=src:raise ValueError('Validation crop identity changed')
+    ids=sp['train'][a.part::a.parts]
+    if a.limit:ids=ids[:a.limit]
+    for c in ids:
+        st=time.monotonic();old=ObservedBank(a.original_banks/f'{c}.h5',p);ab=AnisoBank(a.aniso_banks/f'{c}.h5',p)
+        if old.cid!=c or old.split!='train' or ab.meta['case']!=c or ab.meta['split']!='train':raise ValueError('Wrong training sampling source')
+        with h5py.File(ab.path,'r') as f:
+            error=np.zeros(f['static'].shape,np.float32);weight=np.zeros_like(error);t=len(ab.meta['phases'])
+            for i in range(t):
+                w=f['weight'][i].astype(np.float32)/np.prod(ANISO_FACTOR);r=f['residual'][i].astype(np.float32);error+=r*r*w/t;weight+=w/t
+        seed=int.from_bytes(hashlib.sha256(f'{a.seed}:{c}'.encode()).digest()[:8],'little');origins=choose_expanded_origins(old.shape,error,weight,old.origins,old.fixed,a.count,seed)
+        scan=ObservedScan(c,'train',a.parent_cache);path=a.out/f'{c}.h5';b=write_expanded_bank(scan,origins,path,p,old,seed=seed,minimum_free=int(a.minimum_free_gib*1024**3))
+        if (set(b.origins)-set(old.fixed)) & set(old.origins):raise ValueError('Expanded origins overlap original bank')
+        print('EXPANDED PACK DONE',c,len(b.origins),'new',len(set(b.origins)-set(old.origins)),round(path.stat().st_size/1e6,1),'MB',round(time.monotonic()-st,1),'s',flush=True)
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--provenance',type=Path,required=True);p.add_argument('--original-banks',type=Path,required=True);p.add_argument('--aniso-banks',type=Path,required=True);p.add_argument('--parent-cache',type=Path,default=CACHE_ROOT);p.add_argument('--out',type=Path,required=True);p.add_argument('--count',type=int,default=24);p.add_argument('--seed',type=int,default=18026);p.add_argument('--parts',type=int,default=1);p.add_argument('--part',type=int,default=0);p.add_argument('--limit',type=int,default=0);p.add_argument('--minimum-free-gib',type=float,default=15.);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
+    if not 0<=a.part<a.parts or a.minimum_free_gib<10:raise ValueError('Bad packing settings')
+    with (a.out/f'pack_{a.parts}_{a.part}.lock').open('a') as f:
+        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB);(a.out/f'pack_{a.parts}_{a.part}.pid').write_text(str(os.getpid()));main(a)

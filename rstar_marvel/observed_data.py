@@ -137,6 +137,7 @@ class ObservedBank:
             if r['parent_sha256']!=provenance['checkpoint_sha256'] or r['calibration_sha256']!=provenance['calibration_sha256']:
                 raise ValueError('Parent provenance mismatch')
             if r['scale']!=SCALE or r['core']!=list(CORE) or r['halo']!=list(HALO):raise ValueError('Crop protocol mismatch')
+            self.recipe=r
             self.cid,self.split=r['case'],r['split']
             self.shape=tuple(r['shape']);self.phases=tuple(r['phases']);self.spacing=np.asarray(r['spacing'],np.float32)
             self.fixed=tuple(tuple(x) for x in r['fixed'])

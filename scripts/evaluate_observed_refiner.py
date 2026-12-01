@@ -9,8 +9,9 @@ from validation.evaluate_heart_main import submit_scores,aggregate_scan,SCORE_WO
 from rstar_marvel.observed_data import DATA_ROOT,PARENT_ONLY_ROOT,SCHEMA,ObservedScan,CORE,HALO
 from rstar_marvel.observed_refiner import ObservedMotionRefiner
 from rstar_marvel.observed_inference import predict_observed_volume,ObservedEnsemble
-from rstar_marvel.observed_calibration import residual_moments,joint_residual_moments
+from rstar_marvel.observed_calibration import residual_moments,joint_residual_moments,multi_residual_moments
 from rstar_marvel.observed_coarse import COARSE_SCHEMA,COARSE_FACTOR,CoarseObservedRefiner,predict_coarse_volume
+from rstar_marvel.observed_aniso import ANISO_SCHEMA,ANISO_FACTOR,predict_aniso_volume
 from scripts.cache_observed_parent import sha,atomic_json,ready,replay_parent,load_frozen_parent,_check_existing,check_provenance
 
 def main(a):
@@ -48,12 +49,31 @@ def main(a):
         coarse=CoarseObservedRefiner(**cp['model_options']).cuda().eval();coarse.load_state_dict(ck['model'])
         lock.update(coarse_checkpoint_sha256=sha(a.coarse_checkpoint),coarse_schema=COARSE_SCHEMA,coarse_factor=COARSE_FACTOR,coarse_scale=a.coarse_scale,coarse_target_batch=a.coarse_target_batch)
         del ck
+    guided=[x['protocol']['coarse_guidance'] for x in checkpoints if 'coarse_guidance' in x['protocol']]
+    if guided and (coarse is None or any(g['checkpoint_sha256']!=lock['coarse_checkpoint_sha256'] for g in guided)):
+        raise ValueError('Guided fine checkpoints require their original frozen coarse model')
+    aniso=None
+    if a.aniso_checkpoint:
+        ck=torch.load(a.aniso_checkpoint,map_location='cpu',weights_only=True);ap=ck['protocol']
+        if ap.get('schema')!=ANISO_SCHEMA or ap['factor']!=list(ANISO_FACTOR) or ap['input_contract']!=['parent','sparse','static','targets','coords'] or ap['smoke'] or ap['train_ids']!=split['train'] or ap['val_ids']!=split['val'] or ap['parent_sha256']!=p['checkpoint_sha256'] or ap['calibration_sha256']!=p['calibration_sha256']:
+            raise ValueError('Need full-data observation-only anisotropic checkpoint')
+        if not 0<=a.aniso_scale<=2 or a.aniso_target_batch!=ap['targets'] or a.aniso_core_z!=ap['core_z'] or a.aniso_halo_z!=ap['halo_z']:raise ValueError('Aniso inference must match training context')
+        aniso=CoarseObservedRefiner(**ap['model_options']).cuda().eval();aniso.load_state_dict(ck['model']);del ck
+        lock.update(aniso_checkpoint_sha256=sha(a.aniso_checkpoint),aniso_schema=ANISO_SCHEMA,aniso_factor=list(ANISO_FACTOR),aniso_scale=a.aniso_scale,aniso_target_batch=a.aniso_target_batch,aniso_core_z=a.aniso_core_z,aniso_halo_z=a.aniso_halo_z)
+    if any('aniso_checkpoint_sha256' in g and lock.get('aniso_checkpoint_sha256')!=g['aniso_checkpoint_sha256'] for g in guided):raise ValueError('Mixed-guidance fine checkpoint requires its frozen anisotropic model')
+    first=None
+    if a.first_selection:
+        first=json.loads(a.first_selection.read_text())
+        if first['lock']['parent_sha256']!=p['checkpoint_sha256'] or first['lock']['calibration_sha256']!=p['calibration_sha256']:raise ValueError('Repeat reference parent mismatch')
+        lock.update(repeat_design=True,first_selection_sha256=sha(a.first_selection))
+    if (guided or aniso is not None) and first is None:raise ValueError('New follow-up candidates require the immutable first-test reference')
     if a.split=='test':
         if a.limit or not a.locked_validation or not a.full_metrics:raise ValueError('Test requires complete validation lock and full metrics')
         v=json.loads(a.locked_validation.read_text())
         if v['scope']!='val' or v['scans']!=6 or v['phases']!=61 or not v['complete']:raise ValueError('Incomplete validation')
         if {k:x for k,x in lock.items() if k!='full_metrics'}!={k:x for k,x in v['lock'].items() if k!='full_metrics'}:
             raise ValueError('Test lock differs from selected validation protocol')
+        if first is not None and (not a.acknowledge_repeat or v['delta_psnr_db']<first['validation_gain']+.20):raise ValueError('Repeat requires explicit acknowledgement and >=.20dB complete validation gain over first base')
         parent,norm,cal=load_frozen_parent(p,'cuda')
         hist=Path(p['baseline_summary']).parent/'cases'
     else:
@@ -92,15 +112,23 @@ def main(a):
         pred*=.02
         base=arrays['parent']*.02
         moments=residual_moments(base,pred,arrays['target'],arrays['valid']) if a.split=='val' else None
-        joint=None;coarse_delta=None
+        joint=None;multi=None;coarse_delta=None;aniso_delta=None
         if coarse is not None:
             print('COARSE INFERENCE',cid,flush=True)
             coarse_delta=predict_coarse_volume(coarse,observed,target_batch=a.coarse_target_batch);coarse_delta*=.02
             if a.split=='val':joint=joint_residual_moments(base,pred,coarse_delta,arrays['target'],arrays['valid'])
+        if aniso is not None:
+            print('ANISO INFERENCE',cid,flush=True)
+            aniso_delta=predict_aniso_volume(aniso,observed,target_batch=a.aniso_target_batch,core_z=a.aniso_core_z,halo_z=a.aniso_halo_z);aniso_delta*=.02
+            if a.split=='val':
+                corrections=[pred-base,*([coarse_delta] if coarse_delta is not None else []),aniso_delta]
+                multi=multi_residual_moments(base,corrections,arrays['target'],arrays['valid']);del corrections
         if a.residual_scale!=1.:
             pred*=a.residual_scale;pred+=(1-a.residual_scale)*base
         if coarse_delta is not None:
             coarse_delta*=a.coarse_scale;pred+=coarse_delta;del coarse_delta
+        if aniso_delta is not None:
+            aniso_delta*=a.aniso_scale;pred+=aniso_delta;del aniso_delta
         del base
         metrics=physical_psnr_metrics(pred,arrays['target'],arrays['valid'],.05)
         if a.full_metrics:
@@ -112,6 +140,7 @@ def main(a):
                     delta_psnr_db=metrics['psnr_db']-baseline['psnr_db'],motion_stats=stats,seconds=time.monotonic()-st)
         if moments is not None:result['unscaled_residual_moments']=moments
         if joint is not None:result['unscaled_joint_moments']=joint
+        if multi is not None:result['unscaled_multi_moments']=multi
         atomic_json(dst,result);print('DONE',cid,metrics['psnr_db'],'delta',result['delta_psnr_db'],flush=True)
         del arrays,observed,pred
     r=[json.loads((a.out/'cases'/f'{c}.json').read_text()) for c in cases]
@@ -131,6 +160,8 @@ if __name__=='__main__':
     p.add_argument('--target-batch',type=int,default=4);p.add_argument('--residual-scale',type=float,default=1.);p.add_argument('--tta-xy',action='store_true');p.add_argument('--full-metrics',action='store_true')
     p.add_argument('--shift-tta',action='store_true');p.add_argument('--taper-blend',action='store_true')
     p.add_argument('--coarse-checkpoint',type=Path);p.add_argument('--coarse-scale',type=float,default=1.);p.add_argument('--coarse-target-batch',type=int,default=2)
+    p.add_argument('--aniso-checkpoint',type=Path);p.add_argument('--aniso-scale',type=float,default=1.);p.add_argument('--aniso-target-batch',type=int,default=2);p.add_argument('--aniso-core-z',type=int,default=8);p.add_argument('--aniso-halo-z',type=int,default=4)
+    p.add_argument('--first-selection',type=Path);p.add_argument('--acknowledge-repeat',action='store_true')
     p.add_argument('--limit',type=int,default=0);p.add_argument('--parts',type=int,default=1);p.add_argument('--part',type=int,default=0)
     a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
     with (a.out/'eval.lock').open('a') as f:
