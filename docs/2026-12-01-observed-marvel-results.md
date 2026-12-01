@@ -92,3 +92,33 @@ Local artifact locations (not published):
 `runs/20261201_observed_no_par/full_val_pure_image_shift_densecoarse/summary.json`,
 `runs/20261201_observed_no_par/full_test_pure_image_locked/summary.json`,
 `runs/20261201_observed_no_par/PROGRESS.md`.
+
+## Follow-up experiments (2026-12-02)
+
+The experimental residual stack finished all 45 epochs. The best fixed-patch
+checkpoint (epoch 10, strength .75) improved the local frozen baseline only
+0.026069 dB. Its actual complete 6-scan/61-phase validation was +0.914371 dB
+relative to the parent, **0.010976 dB worse** than the selected base. It was
+excluded; no second test was performed. A train-only strongly regularized
+ridge residual probe likewise selected zero additional correction. The
+validation-label spatial scaling oracle had a ceiling of only +0.05206 dB
+for the predeclared bins; its oracle coefficients are not deployable.
+
+New experimental methods remain separate from the verified first-test model:
+
+- `observed_aniso.py`: anisotropic (4,2,2) pooled image-domain context keeps
+  higher in-plane resolution than the existing isotropic coarse factor 4,
+  processes full XY planes with a Z core of 8 pooled voxels and halo of 4,
+  and uses compact train/val-only banks. An expanded subset pilot reached
+  +0.48655 dB standalone fixed-patch PSNR, but only +0.02971 dB complementary
+  gain over the existing local frozen base. The subset pilot is not eligible
+  for final evaluation; full-data training is required.
+- `observed_guidance.py`: trains the fine-scale image motion refiner with
+  its final composed image, accounting for the frozen coarse residual in
+  the shared residual target, instead of training both stages independently.
+  This is an optional joint objective; historical protocols remain unchanged
+  when guidance is disabled. Actual training-patch AMP gradients and fixed
+  ROI passed. Formal 44-scan training is in progress.
+
+All 112 repository tests passed after these additions (16 dependency
+warnings). The first independent test result and its exact lock are unchanged.

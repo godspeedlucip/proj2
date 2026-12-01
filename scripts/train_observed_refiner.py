@@ -8,6 +8,7 @@ from rstar_marvel.phase_data_v2 import gpu_sample,fixed_target_roi
 from rstar_marvel.observed_refiner import ObservedMotionRefiner,observed_loss,target_alignment_sse,update_ema,initialize_sequence_context,initialize_registration_refiner,initialize_dense_temporal
 from rstar_marvel.phase_refiner import jacobian_determinant,restore_motion_state
 from rstar_marvel.observed_motion_labels import MOTION_LABEL_SCHEMA,MotionLabelBank
+from rstar_marvel.observed_guidance import compose_guided_prediction,guided_shared_target,build_guidance
 
 def save(path,payload):
     tmp=path.with_suffix('.tmp');torch.save(payload,tmp);os.replace(tmp,path)
@@ -18,13 +19,14 @@ def forward(model,s,targets,*,motion=True,refine=True):
     return model(s['parent'],s['sparse'],s['static'],s['spacing'],targets,s['coords'],motion=motion,refine=refine)
 
 @torch.no_grad()
-def validate(model,scans,*,full=True,motion=True,refine=True,target_batch=2):
+def validate(model,scans,*,full=True,motion=True,refine=True,target_batch=2,guidance=None,fine_scale=.75,coarse_scale=.5):
     model.eval();rows=[]
     registration=getattr(model,'architecture',None)=='registration'
     for scan in scans:
         s0=s1=p0=p1=0.;a0=a1=0.;an=0;n=0;covers=[];maxd=[];folds=[];fused=[0.,0.,0.,0.]
         for origin in scan.fixed:
             sample=gpu_sample(scan.resident(origin))
+            guided=None if guidance is None else torch.as_tensor(guidance[scan.cid][tuple(origin)],device='cuda',dtype=torch.float32)
             t=len(scan.phases);targets=list(range(t)) if full else sorted(set((0,t//2,t-1)))
             for i in range(0,len(targets),target_batch):
                 ids=targets[i:i+target_batch]
@@ -32,6 +34,7 @@ def validate(model,scans,*,full=True,motion=True,refine=True,target_batch=2):
                 if not roi.any():continue
                 with torch.autocast('cuda',dtype=torch.float16):
                     pred,aux=forward(model,sample,ids,motion=motion,refine=refine)
+                    if guided is not None:pred=compose_guided_prediction(sample['parent'][ids],pred,guided[ids],fine_scale,coarse_scale)
                 gt=sample['target'][ids]
                 s0+=float((sample['parent'][ids]-gt).square()[roi].sum())
                 s1+=float((pred-gt).square()[roi].sum())
@@ -123,6 +126,8 @@ def main(a):
     recon_params=[v for n,v in model.named_parameters() if not n.startswith('motion_')]
     motion=not a.no_motion
     if a.warmup and not motion:raise ValueError('No motion warmup without motion')
+    if bool(a.coarse_guidance_checkpoint)!=bool(a.coarse_guidance_banks) or (a.coarse_guidance_checkpoint and (a.warmup or not 0<a.fine_guidance_scale<=2 or not 0<=a.coarse_guidance_scale<=2)):
+        raise ValueError('Coarse guidance requires joint training and explicit valid strengths')
     opt=torch.optim.AdamW([{'params':motion_params,'lr':a.lr},{'params':recon_params,'lr':a.lr}],weight_decay=1e-5)
     sched=torch.optim.lr_scheduler.LambdaLR(opt,lambda e:max(.02,(1-min(e,a.epochs)/a.epochs)**.9))
     scaler=torch.cuda.amp.GradScaler()
@@ -133,6 +138,7 @@ def main(a):
                   shared_weight=a.shared_weight,prior_weight=a.prior_weight,alignment_weight=a.alignment_weight,
                   temporal_weight=a.temporal_weight,motion_selection="fixed_label_alignment",flip_xy=a.flip_xy,hard_crop_weight=a.hard_crop_weight,ema_decay=a.ema_decay,initialization=init,full_val_every=a.full_val_every,scan_loss_weights=weights)
     if a.scan_weight_power!=1.:protocol['scan_weight_power']=a.scan_weight_power
+    if a.coarse_guidance_checkpoint:protocol['coarse_guidance']=dict(checkpoint_sha256=hashlib.sha256(a.coarse_guidance_checkpoint.read_bytes()).hexdigest(),fine_scale=a.fine_guidance_scale,coarse_scale=a.coarse_guidance_scale,source='frozen_observed_image_coarse')
     if teachers:protocol['motion_supervision']=dict(schema=MOTION_LABEL_SCHEMA,source='train_GT_images_only_loss_targets',sha256=teacher_hashes,warmup_weight=a.teacher_weight,joint_weight=a.teacher_joint_weight,joint_fraction=a.teacher_joint_fraction)
     if motion_init:protocol['motion_initialization']=motion_init
     a.out.mkdir(parents=True,exist_ok=True);start=1;best=-float('inf');best_prior=-float('inf');ema=None
@@ -151,9 +157,13 @@ def main(a):
         s.preload(origins[s.cid]);print('PRELOAD TRAIN',i+1,len(scans),s.cid,len(s._resident),flush=True)
     for i,s in enumerate(vs):
         s.preload(s.fixed);print('PRELOAD VAL',i+1,len(vs),s.cid,flush=True)
+    guidance=None
+    if a.coarse_guidance_checkpoint:
+        guidance=build_guidance(a.coarse_guidance_checkpoint,a.coarse_guidance_banks,scans+vs,{**origins,**{s.cid:s.fixed for s in vs}},p,split)
+    def vscore(m,**kw):return validate(m,vs,guidance=guidance,fine_scale=a.fine_guidance_scale,coarse_scale=a.coarse_guidance_scale,**kw)
     crop_probs={s.cid:crop_sampling_weights(s,origins[s.cid],a.hard_crop_weight) for s in scans} if a.hard_crop_weight else {}
     if start==1 and a.warmup:
-        v=validate(model,vs,full=True,motion=motion,refine=False,target_batch=a.targets)
+        v=vscore(model,full=True,motion=motion,refine=False,target_batch=a.targets)
         best_prior=v['alignment_gain_db'];atomic_json(a.out/'initial_prior_validation.json',v)
         save(a.out/'best_prior.pt',{'model':model.state_dict(),'epoch':0,'stage':'warmup_prior','protocol':protocol})
     for e in range(start,a.epochs+1):
@@ -174,8 +184,12 @@ def main(a):
             if use_teacher:origin=rng.choice(teacher_origins[s.cid])
             else:origin=rng.choices(origins[s.cid],weights=crop_probs[s.cid],k=1)[0] if a.hard_crop_weight else rng.choice(origins[s.cid])
             sample=gpu_sample(s.resident(origin))
+            guided=None if guidance is None else torch.as_tensor(guidance[s.cid][tuple(origin)],device='cuda',dtype=torch.float32)
             flips=(rng.random()<.5,rng.random()<.5) if a.flip_xy else (False,False)
-            if a.flip_xy:sample=flip_observed_xy(sample,flips)
+            if a.flip_xy:
+                sample=flip_observed_xy(sample,flips)
+                dims=[i-2 for i,v in enumerate(flips) if v]
+                if guided is not None and dims:guided=guided.flip(dims)
             candidates=teachers[s.cid].target_ids(origin) if use_teacher else list(range(len(s.phases)))
             ids=sorted(rng.sample(list(candidates),min(a.targets,len(candidates))))
             roi=torch.stack([fixed_target_roi(sample,t) for t in ids])
@@ -186,6 +200,9 @@ def main(a):
                 pred,aux=forward(model,sample,ids,motion=motion,refine=not warming)
                 v=sample['valid'].float()
                 shared_target=None if warming else ((sample['target']-sample['parent'])*v).sum(0)/v.sum(0).clamp_min(1)
+                if guided is not None:
+                    pred=compose_guided_prediction(sample['parent'][ids],pred,guided[ids],a.fine_guidance_scale,a.coarse_guidance_scale)
+                    shared_target=guided_shared_target(sample['target'],sample['parent'],guided,sample['valid'],a.fine_guidance_scale,a.coarse_guidance_scale)
                 loss,rep=observed_loss(pred,aux,sample['target'][ids],roi,spacing=sample['spacing'],
                     source_gt=sample['target'] if motion else None,shared_target=shared_target,
                     prior_weight=0. if warming else a.prior_weight,alignment_weight=1. if warming else a.alignment_weight,
@@ -200,18 +217,18 @@ def main(a):
             rep['loss']=float(loss.detach());rep['base_mse']=float((sample['parent'][ids]-sample['target'][ids]).square()[roi].mean())
             rows.append(rep)
             if j==0 or (j+1)%20==0:print('STEP',e,j+1,'loss',round(rep['loss'],6),'base',round(rep['base_mse'],6),'coverage',round(rep['coverage'],4),flush=True)
-            del sample,pred,aux,loss,refs
+            del sample,pred,aux,loss,refs,guided
         sched.step()
         full=warming or e%a.full_val_every==0 or e==a.epochs or a.smoke
         chosen=model;selected_weights='raw';ema_val=raw_val=None
         if ema is not None and not warming:
-            ema_val=validate(ema,vs,full=full,motion=motion,refine=True,target_batch=a.targets)
+            ema_val=vscore(ema,full=full,motion=motion,refine=True,target_batch=a.targets)
             v=ema_val;chosen=ema;selected_weights='ema'
             if full:
-                raw_val=validate(model,vs,full=True,motion=motion,refine=True,target_batch=a.targets)
+                raw_val=vscore(model,full=True,motion=motion,refine=True,target_batch=a.targets)
                 if raw_val['delta_psnr']>ema_val['delta_psnr']:
                     v=raw_val;chosen=model;selected_weights='raw'
-        else:v=validate(model,vs,full=full,motion=motion,refine=not warming,target_batch=a.targets)
+        else:v=vscore(model,full=full,motion=motion,refine=not warming,target_batch=a.targets)
         tm={k:statistics.mean(r[k] for r in rows) for k in rows[0]}
         info={'epoch':e,'stage':stage,'steps':len(rows),'train':tm,'validation':v,'lr':opt.param_groups[1]['lr'],'motion_lr':opt.param_groups[0]['lr'],'seconds':time.monotonic()-begin,'selected_weights':selected_weights,'validation_ema':ema_val,'validation_raw':raw_val}
         atomic_json(a.out/f'epoch_{e:04d}.json',info)
@@ -241,6 +258,7 @@ if __name__=='__main__':
     p.add_argument('--prior-weight',type=float,default=.03);p.add_argument('--alignment-weight',type=float,default=.08)
     p.add_argument('--temporal-weight',type=float,default=.1);p.add_argument('--ema-decay',type=float,default=0.);p.add_argument('--flip-xy',action='store_true');p.add_argument('--hard-crop-weight',type=float,default=0.);p.add_argument('--seed',type=int,default=2026)
     p.add_argument('--scan-weight-power',type=float,default=1.)
+    p.add_argument('--coarse-guidance-checkpoint',type=Path);p.add_argument('--coarse-guidance-banks',type=Path);p.add_argument('--fine-guidance-scale',type=float,default=.75);p.add_argument('--coarse-guidance-scale',type=float,default=.5)
     p.add_argument('--full-val-every',type=int,default=5);p.add_argument('--smoke',action='store_true');p.add_argument('--subset-json',type=Path)
     p.add_argument('--resume',action='store_true');p.add_argument('--initialize-from',type=Path);p.add_argument('--initialize-motion-from',type=Path);p.add_argument('--no-motion',action='store_true')
     p.add_argument('--teacher-banks',type=Path);p.add_argument('--teacher-weight',type=float,default=.02);p.add_argument('--teacher-joint-weight',type=float,default=.005);p.add_argument('--teacher-joint-fraction',type=float,default=.25)
