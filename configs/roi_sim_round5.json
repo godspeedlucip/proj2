@@ -1,0 +1,9 @@
+{
+  "source": "Locked before iterative inspection: full-angle Round 5 legacy FDK, Z=-31.9,-11.1,8.1,28.9 mm with orthogonal sections; physical rectangular ROIs, not segmentation",
+  "heart_box_zyx_mm": [[-48,-19,-64],[48,58,29]],
+  "uniform_box_zyx_mm": [[-18,30,-41],[-8,36,-34]],
+  "profile_zyx_mm": [[8,22,-87],[8,22,-28]],
+  "slice_zyx_mm": [8,22,-25],
+  "window_center": 0.0225,
+  "window_width": 0.012
+}

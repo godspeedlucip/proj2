@@ -1,0 +1,4 @@
+{
+  "max_outer": 1,
+  "tv_backend": "cuda"
+}
