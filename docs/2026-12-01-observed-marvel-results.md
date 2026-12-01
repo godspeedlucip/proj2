@@ -221,3 +221,30 @@ validation bank is preserved. The actual metadata audit and two-source GPU
 smoke passed; formal full-data training is in progress. Regression:
 117 passed (16 dependency warnings). The new frequency-fusion diagnostic
 is validation-only and is not part of the locked inference protocol.
+
+### Broader validation search and reduced inference batching overhead
+
+All results here use the same six validation scans; the held-out test has not
+been re-evaluated. Frequency-specific fusion improved the wide proxy by only
+0.00253 dB. Parameter averaging of compatible full-data checkpoints was
+audited and evaluated but was weaker than output-residual fusion (best
++0.95162 dB versus +0.97442). Common/phase-varying residual strength
+calibration improved the fitted proxy by 0.01212 dB but only 0.00165 dB in
+leave-one-scan-out validation. Reflection averaging was also rejected;
+the optimized reflection coefficients were zero.
+
+A broader 12-component validation-only search (eight fine, two isotropic
+coarse, two anisotropic models) identified a more useful complement:
+three fine networks (original e85, sequence e25, fully corrected mixed e10)
+plus the original coarse e40 and both original and corrected anisotropic
+models. The continuous 3-fine solution scores +1.00719 dB on 120 patches;
+a rounded fixed setting scores +1.00704 dB (not full-volume evidence).
+The new anisotropic residual ensemble keeps the original frozen guide as
+a nonzero primary component, requires matched training context, and locks
+both checkpoint hashes and normalized fusion weights. The fine normalized
+weights are 0.20/0.15/0.65 (strength 0.625), coarse strength 0.3125,
+anisotropic weights 1/3 and 2/3 (total strength 0.46875).
+The actual batch-size benchmark reduced four-fine-candidate runtime from
+2.382 s to 1.347 s on three representative validation crops, with normalized
+RMS output difference 3.32e-6. Whole-volume validation of the above fixed
+protocol with target batch 11 and shifted contexts is in progress.

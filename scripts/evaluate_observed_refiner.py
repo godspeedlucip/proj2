@@ -10,7 +10,7 @@ from rstar_marvel.observed_data import DATA_ROOT,PARENT_ONLY_ROOT,SCHEMA,Observe
 from rstar_marvel.observed_refiner import ObservedMotionRefiner
 from rstar_marvel.observed_inference import predict_observed_volume,ObservedEnsemble
 from rstar_marvel.observed_calibration import residual_moments,joint_residual_moments,multi_residual_moments
-from rstar_marvel.observed_coarse import COARSE_SCHEMA,COARSE_FACTOR,CoarseObservedRefiner,predict_coarse_volume
+from rstar_marvel.observed_coarse import COARSE_SCHEMA,COARSE_FACTOR,CoarseObservedRefiner,CoarseResidualEnsemble,predict_coarse_volume
 from rstar_marvel.observed_aniso import ANISO_SCHEMA,ANISO_FACTOR,predict_aniso_volume
 from scripts.cache_observed_parent import sha,atomic_json,ready,replay_parent,load_frozen_parent,_check_existing,check_provenance
 
@@ -53,14 +53,26 @@ def main(a):
     if guided and (coarse is None or any(g['checkpoint_sha256']!=lock['coarse_checkpoint_sha256'] for g in guided)):
         raise ValueError('Guided fine checkpoints require their original frozen coarse model')
     aniso=None
+    if a.aniso_ensemble_checkpoint and not a.aniso_checkpoint:raise ValueError('Anisotropic ensemble requires primary checkpoint')
+    if a.aniso_ensemble_weights is not None and not a.aniso_ensemble_checkpoint:raise ValueError('Anisotropic weights require multiple checkpoints')
     if a.aniso_checkpoint:
-        ck=torch.load(a.aniso_checkpoint,map_location='cpu',weights_only=True);ap=ck['protocol']
-        if ap.get('schema')!=ANISO_SCHEMA or ap['factor']!=list(ANISO_FACTOR) or ap['input_contract']!=['parent','sparse','static','targets','coords'] or ap['smoke'] or ap['train_ids']!=split['train'] or ap['val_ids']!=split['val'] or ap['parent_sha256']!=p['checkpoint_sha256'] or ap['calibration_sha256']!=p['calibration_sha256']:
-            raise ValueError('Need full-data observation-only anisotropic checkpoint')
-        if not 0<=a.aniso_scale<=2 or a.aniso_target_batch!=ap['targets'] or a.aniso_core_z!=ap['core_z'] or a.aniso_halo_z!=ap['halo_z']:raise ValueError('Aniso inference must match training context')
-        aniso=CoarseObservedRefiner(**ap['model_options']).cuda().eval();aniso.load_state_dict(ck['model']);del ck
+        aniso_paths=[a.aniso_checkpoint,*a.aniso_ensemble_checkpoint]
+        if len(set(aniso_paths))!=len(aniso_paths):raise ValueError('Duplicate anisotropic checkpoint')
+        if not 0<=a.aniso_scale<=2:raise ValueError('Invalid anisotropic strength')
+        aniso_models=[]
+        for path in aniso_paths:
+            ck=torch.load(path,map_location='cpu',weights_only=True);ap=ck['protocol']
+            if ap.get('schema')!=ANISO_SCHEMA or ap['factor']!=list(ANISO_FACTOR) or ap['input_contract']!=['parent','sparse','static','targets','coords'] or ap['smoke'] or ap['train_ids']!=split['train'] or ap['val_ids']!=split['val'] or ap['parent_sha256']!=p['checkpoint_sha256'] or ap['calibration_sha256']!=p['calibration_sha256']:
+                raise ValueError('Need full-data observation-only anisotropic checkpoint')
+            if a.aniso_target_batch!=ap['targets'] or a.aniso_core_z!=ap['core_z'] or a.aniso_halo_z!=ap['halo_z']:raise ValueError('Aniso inference must match training context')
+            m=CoarseObservedRefiner(**ap['model_options']).cuda().eval();m.load_state_dict(ck['model']);aniso_models.append(m);del ck
         lock.update(aniso_checkpoint_sha256=sha(a.aniso_checkpoint),aniso_schema=ANISO_SCHEMA,aniso_factor=list(ANISO_FACTOR),aniso_scale=a.aniso_scale,aniso_target_batch=a.aniso_target_batch,aniso_core_z=a.aniso_core_z,aniso_halo_z=a.aniso_halo_z)
-    if any('aniso_checkpoint_sha256' in g and lock.get('aniso_checkpoint_sha256')!=g['aniso_checkpoint_sha256'] for g in guided):raise ValueError('Mixed-guidance fine checkpoint requires its frozen anisotropic model')
+        aniso=aniso_models[0]
+        if len(aniso_models)>1:
+            if a.aniso_ensemble_weights is None:raise ValueError('Explicit anisotropic ensemble weights required')
+            aniso=CoarseResidualEnsemble(aniso_models,a.aniso_ensemble_weights).cuda().eval()
+            lock.update(aniso_ensemble_sha256=[sha(x) for x in a.aniso_ensemble_checkpoint],aniso_ensemble_weights=list(aniso.weights))
+    if any('aniso_checkpoint_sha256' in g and (lock.get('aniso_checkpoint_sha256')!=g['aniso_checkpoint_sha256'] or ('aniso_ensemble_weights' in lock and lock['aniso_ensemble_weights'][0]<=0)) for g in guided):raise ValueError('Mixed-guidance fine checkpoint requires its frozen anisotropic model as primary')
     first=None
     if a.first_selection:
         first=json.loads(a.first_selection.read_text())
@@ -160,7 +172,7 @@ if __name__=='__main__':
     p.add_argument('--target-batch',type=int,default=4);p.add_argument('--residual-scale',type=float,default=1.);p.add_argument('--tta-xy',action='store_true');p.add_argument('--full-metrics',action='store_true')
     p.add_argument('--shift-tta',action='store_true');p.add_argument('--taper-blend',action='store_true')
     p.add_argument('--coarse-checkpoint',type=Path);p.add_argument('--coarse-scale',type=float,default=1.);p.add_argument('--coarse-target-batch',type=int,default=2)
-    p.add_argument('--aniso-checkpoint',type=Path);p.add_argument('--aniso-scale',type=float,default=1.);p.add_argument('--aniso-target-batch',type=int,default=2);p.add_argument('--aniso-core-z',type=int,default=8);p.add_argument('--aniso-halo-z',type=int,default=4)
+    p.add_argument('--aniso-checkpoint',type=Path);p.add_argument('--aniso-ensemble-checkpoint',type=Path,action='append',default=[]);p.add_argument('--aniso-ensemble-weights',type=float,nargs='+');p.add_argument('--aniso-scale',type=float,default=1.);p.add_argument('--aniso-target-batch',type=int,default=2);p.add_argument('--aniso-core-z',type=int,default=8);p.add_argument('--aniso-halo-z',type=int,default=4)
     p.add_argument('--first-selection',type=Path);p.add_argument('--acknowledge-repeat',action='store_true')
     p.add_argument('--limit',type=int,default=0);p.add_argument('--parts',type=int,default=1);p.add_argument('--part',type=int,default=0)
     a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)

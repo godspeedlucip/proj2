@@ -94,6 +94,20 @@ def initialize_dense_coarse(model,source):
             cur[k]=old
     model.load_state_dict(cur,strict=True)
 
+
+class CoarseResidualEnsemble(nn.Module):
+    """Normalized nonnegative fusion of independently observed coarse residuals."""
+    def __init__(self,models,weights):
+        super().__init__();weights=list(weights)
+        if len(models)<2 or len(weights)!=len(models) or any(not np.isfinite(w) or w<0 for w in weights) or sum(weights)<=0:raise ValueError('Invalid coarse residual ensemble')
+        self.models=nn.ModuleList(models);self.weights=tuple(float(w/sum(weights)) for w in weights)
+    def forward(self,parent,sparse,static,targets,coords):
+        base=parent[targets];delta=torch.zeros_like(base,dtype=torch.float32)
+        for model,weight in zip(self.models,self.weights):
+            if weight:delta+=(model(parent,sparse,static,targets,coords)-base).float()*weight
+        return base+delta
+
+
 @torch.no_grad()
 def predict_coarse_volume(model,arrays,*,device='cuda',target_batch=2,amp=True):
     """Full normalized residual only, from the same three observed arrays as fine MARVEL."""
