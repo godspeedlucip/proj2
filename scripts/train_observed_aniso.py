@@ -59,7 +59,10 @@ def main(a):
     aniso_init=None
     if a.initialize_aniso_from:
         ck=torch.load(a.initialize_aniso_from,map_location='cpu',weights_only=True);q=ck['protocol']
-        if q.get('schema')!=ANISO_SCHEMA or q['factor']!=list(ANISO_FACTOR) or q['model_options']!=options or q['core_z']!=a.core_z or q['halo_z']!=a.halo_z or q['base_selection_sha256']!=selection_sha or q['base_lock']!=lock or q['parent_sha256']!=p['checkpoint_sha256'] or q['calibration_sha256']!=p['calibration_sha256'] or not set(q['train_ids'])<=set(tr) or q['val_ids']!=va:raise ValueError('Incompatible anisotropic warm start')
+        # A diagnostic subset may start from any checkpoint fitted solely on
+        # the original training split. Formal training still requires all44.
+        allowed_train=set(sp['train']) if a.smoke else set(tr)
+        if q.get('schema')!=ANISO_SCHEMA or q['factor']!=list(ANISO_FACTOR) or q['model_options']!=options or q['core_z']!=a.core_z or q['halo_z']!=a.halo_z or q['base_selection_sha256']!=selection_sha or q['base_lock']!=lock or q['parent_sha256']!=p['checkpoint_sha256'] or q['calibration_sha256']!=p['calibration_sha256'] or not set(q['train_ids'])<=allowed_train or q['val_ids']!=va:raise ValueError('Incompatible anisotropic warm start')
         model.load_state_dict(ck['model']);aniso_init=dict(sha256=sha(a.initialize_aniso_from),epoch=ck['epoch'],train_scans=len(q['train_ids']));del ck
     ema=copy.deepcopy(model).eval().requires_grad_(False)
     opt=torch.optim.AdamW(model.parameters(),lr=a.lr,weight_decay=1e-5);sched=torch.optim.lr_scheduler.LambdaLR(opt,lambda e:max(.02,(1-min(e,a.epochs)/a.epochs)**.9));scaler=torch.cuda.amp.GradScaler()

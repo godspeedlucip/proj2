@@ -39,8 +39,9 @@ def run(a):
         aniso_delta=None
         if aniso is not None:
             ab=AnisoBank(a.aniso_banks/f'{cid}.h5',p);d=ab.load();q=gpu_sample({n:d[n] for n in ('parent','sparse','static','coords')});aniso_delta=predict_aniso_grid(aniso,q,target_batch=ap['targets'],core_z=ap['core_z'],halo_z=ap['halo_z']);del d,q
-        row=dict(case=cid,a=0.,b=[0.]*k,c=[[0.]*k for _ in range(k)],n=0)
-        for o in bank.fixed:
+        origins=bank.origins if a.all_origins else bank.fixed
+        row=dict(case=cid,a=0.,b=[0.]*k,c=[[0.]*k for _ in range(k)],n=0,origins=len(origins))
+        for o in origins:
             s=gpu_sample(bank.resident(o));cs=s['center']
             for j in range(0,len(bank.phases),a.target_batch):
                 ids=list(range(j,min(j+a.target_batch,len(bank.phases))));seq=(ids,*cs);base=s['parent'][seq];gt=s['target'][seq];roi=s['valid'][seq].bool()
@@ -57,7 +58,7 @@ def run(a):
                     for l in range(k):row['c'][i][l]+=c[i][l]
             bank._resident.pop(o,None)
         rows.append(row);print('JOINT SCORE',cid,flush=True);del old_delta,aniso_delta
-    result=choose_joint_candidate_weights(rows,len(fine),a.incumbent);out=dict(scope='fixed_validation_joint_candidate_screen_only',fine_sha256=[sha(x) for x in a.fine],coarse_sha256=sha(a.coarse),aniso_sha256=sha(a.aniso) if a.aniso else None,result=result,rows=rows)
+    result=choose_joint_candidate_weights(rows,len(fine),a.incumbent);out=dict(scope='wide_validation_joint_candidate_screen_only' if a.all_origins else 'fixed_validation_joint_candidate_screen_only',fine_sha256=[sha(x) for x in a.fine],coarse_sha256=sha(a.coarse),aniso_sha256=sha(a.aniso) if a.aniso else None,result=result,rows=rows)
     a.out.write_text(json.dumps(out,indent=2));print(result,flush=True)
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--provenance',type=Path,required=True);p.add_argument('--banks',type=Path,required=True);p.add_argument('--coarse-banks',type=Path,required=True);p.add_argument('--fine',type=Path,nargs='+',required=True);p.add_argument('--coarse',type=Path,required=True);p.add_argument('--aniso',type=Path);p.add_argument('--aniso-banks',type=Path);p.add_argument('--incumbent',type=float,nargs='+',required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--target-batch',type=int,default=4);run(p.parse_args())
+    p=argparse.ArgumentParser();p.add_argument('--provenance',type=Path,required=True);p.add_argument('--banks',type=Path,required=True);p.add_argument('--coarse-banks',type=Path,required=True);p.add_argument('--fine',type=Path,nargs='+',required=True);p.add_argument('--coarse',type=Path,required=True);p.add_argument('--aniso',type=Path);p.add_argument('--aniso-banks',type=Path);p.add_argument('--incumbent',type=float,nargs='+',required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--target-batch',type=int,default=4);p.add_argument('--all-origins',action='store_true');run(p.parse_args())

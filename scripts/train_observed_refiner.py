@@ -109,7 +109,8 @@ def main(a):
     if a.initialize_from:
         ck=torch.load(a.initialize_from,map_location='cpu',weights_only=True);op=ck['protocol']
         old_options=op['model_options'];extend=(a.architecture in ('sequence','registration','dense_temporal') and old_options=={k:v for k,v in kwargs.items() if k!='architecture'})
-        if op.get('schema')!=SCHEMA or ck['stage']!='joint' or (old_options!=kwargs and not extend) or op['parent_sha256']!=p['checkpoint_sha256'] or op['calibration_sha256']!=p['calibration_sha256'] or not set(op['train_ids'])<=set(train) or not set(op['val_ids'])<=set(val):
+        allowed_train=set(split['train']) if a.smoke else set(train)
+        if op.get('schema')!=SCHEMA or ck['stage']!='joint' or (old_options!=kwargs and not extend) or op['parent_sha256']!=p['checkpoint_sha256'] or op['calibration_sha256']!=p['calibration_sha256'] or not set(op['train_ids'])<=allowed_train or not set(op['val_ids'])<=set(val):
             raise ValueError('Warm start must be a compatible no-PAR checkpoint')
         if extend and a.architecture=='sequence':initialize_sequence_context(model,ck['model'])
         elif extend and a.architecture=='registration':initialize_registration_refiner(model,ck['model'])

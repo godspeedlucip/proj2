@@ -92,6 +92,7 @@ class AnisoBank:
             if f['static'].shape!=shape or f['static'].dtype!=np.float16 or any(f[k].shape!=seq for k in ('parent','sparse','residual','weight')) or any(f[k].dtype!=np.float16 for k in ('parent','sparse','residual')) or f['weight'].dtype!=np.uint8:raise ValueError('Invalid anisotropic geometry')
     def load(self):
         with h5py.File(self.path,'r') as f:d={k:np.asarray(f[k],np.float32) for k in ANISO_FIELDS}
+        if not all(np.isfinite(v).all() for v in d.values()) or (d['weight']<0).any() or d['weight'].max()>np.prod(ANISO_FACTOR):raise ValueError('Nonfinite or invalid anisotropic resident bank')
         d['target']=d['parent']+d.pop('residual');d['weight']/=np.prod(ANISO_FACTOR);d['coords']=aniso_coordinates(self.meta['full_shape'])
         return d
 

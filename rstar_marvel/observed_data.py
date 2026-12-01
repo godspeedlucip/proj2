@@ -10,7 +10,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 from .phase_data_v2 import DATA_ROOT,CORE,HALO,SCALE,crop_regions,coordinates,scan_loss_weights
-from .observed_encoding import encode_image_half
+from .observed_encoding import HALF_ENCODING,encode_image_half
 
 SCHEMA='observed_reconstruction_v1_no_par'
 FIELDS=('parent','sparse','static','target','valid')
@@ -150,6 +150,7 @@ class ObservedBank:
     def _read(self,f,origin):
         i=self.lookup[origin];region,center=crop_regions(origin,self.shape)
         v={k:f[k][i].astype(bool if k=='valid' else np.float32,copy=False) for k in FIELDS}
+        if self.recipe.get('encoding')==HALF_ENCODING and not all(np.isfinite(x).all() for x in v.values()):raise ValueError('Nonfinite checked-encoding resident crop')
         v.update(coords=coordinates(region,self.shape),spacing=self.spacing,center=center,origin=origin)
         return v
     def resident(self,origin):

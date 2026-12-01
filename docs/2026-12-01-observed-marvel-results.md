@@ -183,3 +183,18 @@ training scan passed bit-exact comparison against the raw source for all 24
 crops and 11 anisotropic phase volumes. The complete repository regression
 now passes 116 tests (16 dependency warnings). Corrected full-data packing
 and subsequent training are in progress; no second test has been performed.
+
+The corrected full bank audit subsequently passed: 44 training and six
+validation scans, 1,056 train crops (880 new origins and 176 original fixed
+origins), 509 anisotropic phase volumes, all finite; every original validation
+bank remains an exact symlink. The original fine-parent data audit compared
+**3,170,893,824 values across all 44 training banks with zero mismatches**
+against the raw observed parent and explicit NumPy encoding. Corrected
+anisotropic and expanded fine models are now training on all 44 scans.
+Resident loads also reject nonfinite values. Diagnostic subset warm starts
+may use checkpoints fitted only on the original training split; formal runs
+still require all 44 scans. To reduce the gap between local screening and
+whole-volume validation, a supplemental geometry-only validation bank adds
+96 uniform valid locations to the original 24 fixed locations (120 total
+across the same six scans, with exact original crops). Its complete audit
+passed; it does not alter the held-out test or original training validation.
