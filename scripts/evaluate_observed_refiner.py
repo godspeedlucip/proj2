@@ -11,6 +11,7 @@ from rstar_marvel.observed_refiner import ObservedMotionRefiner
 from rstar_marvel.observed_inference import predict_observed_volume,ObservedEnsemble
 from rstar_marvel.observed_calibration import residual_moments,joint_residual_moments,multi_residual_moments,validate_final_repeat_selection
 from rstar_marvel.observed_coarse import COARSE_SCHEMA,COARSE_FACTOR,CoarseObservedRefiner,CoarseResidualEnsemble,predict_coarse_volume
+from rstar_marvel.observed_guidance import check_fine_guidance_sources
 from rstar_marvel.observed_aniso import ANISO_SCHEMA,ANISO_FACTOR,predict_aniso_volume
 from scripts.cache_observed_parent import sha,atomic_json,ready,replay_parent,load_frozen_parent,_check_existing,check_provenance
 
@@ -73,6 +74,7 @@ def main(a):
             aniso=CoarseResidualEnsemble(aniso_models,a.aniso_ensemble_weights).cuda().eval()
             lock.update(aniso_ensemble_sha256=[sha(x) for x in a.aniso_ensemble_checkpoint],aniso_ensemble_weights=list(aniso.weights))
     if any('aniso_checkpoint_sha256' in g and (lock.get('aniso_checkpoint_sha256')!=g['aniso_checkpoint_sha256'] or ('aniso_ensemble_weights' in lock and lock['aniso_ensemble_weights'][0]<=0)) for g in guided):raise ValueError('Mixed-guidance fine checkpoint requires its frozen anisotropic model as primary')
+    check_fine_guidance_sources(guided,[lock['checkpoint_sha256'],*lock['ensemble_sha256']],lock.get('ensemble_weights',[1.]*len(paths)),([lock['aniso_checkpoint_sha256'],*lock.get('aniso_ensemble_sha256',[])] if aniso is not None else []),lock.get('aniso_ensemble_weights',[1.] if aniso is not None else []))
     first=None
     if a.first_selection:
         first=json.loads(a.first_selection.read_text())

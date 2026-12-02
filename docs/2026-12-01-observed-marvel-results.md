@@ -279,3 +279,49 @@ with actual full-validation summary hash
 The exact frozen protocol is now being evaluated once on the same 13
 historical test scans (131 phases), with all metrics and unchanged fixed
 ROI. No new result is claimed until all test partitions complete.
+
+### Final historical repeat outcome (2026-12-02)
+
+The separately frozen follow-up completed all 13 historical test scans and
+131 phases. All six partitions exited successfully, matched the exact
+validation lock and repeat manifest, and were merged with unchanged case
+identity, physical ROI/metric support and parent baseline. The result is
+a repeat on the original test split, not a new independent experiment.
+
+| Metric | Latest frozen parent | First independent MARVEL | Locked historical repeat |
+|---|---:|---:|---:|
+| PSNR (dB) | 32.428593 | 33.252240 | 33.371679 |
+| Paired mean PSNR gain (dB) | 0 | 0.823647 | 0.943087 |
+| SSIM | 0.946550 | 0.954556 | 0.955616 |
+| MSE | 1.492431e-6 | 1.238834e-6 | 1.204313e-6 |
+| RMSE | 0.001208845 | 0.001100618 | 0.001085374 |
+
+Every one of the 13 scans improved; four improved by at least 1 dB. The
+repeat improved the first independent result by 0.119439 dB, but **did not
+meet the requested test PSNR target**: the absolute target was 33.428593
+dB and the shortfall is 0.056913 dB. The complete fixed validation result
+remains +1.059485 dB. Neither the case-level test results nor its aggregate
+were used to select or calibrate the locked follow-up. The two evaluation
+artifacts are retained separately and immutably.
+
+### Follow-up training-only complement hypothesis
+
+To investigate the remaining 0.057 dB test shortfall without test-driven
+parameter selection, a new optional fine model is trained against the
+remaining residual of the **complete fixed image mixture**, not just its
+individual coarse and original anisotropic branches. Its frozen guidance
+computes the observed fine-reference residuals (e85 and sequence e25,
+additive strengths 0.125 and 0.09375), original coarse e40 (0.3125), and
+the two anisotropic residuals (total 0.46875, weights 1/3 and 2/3) from
+existing observed image banks. The trainable fine residual has strength
+0.40625 and initializes from the selected mixed e10 checkpoint. All
+guidance references are explicitly hashed, frozen, and checked as nonzero
+ensemble components at inference; no ground truth is passed into the
+reference models. The only labels are supervised loss targets on training
+crops, with the fixed ROI unchanged.
+
+The actual two-training-scan/all-six-validation GPU smoke passed three
+gradient steps and produced finite loss and 100% fixed ROI coverage.
+The complete regression passed 133 tests (16 dependency warnings).
+Formal training now uses the combined existing 1,584 crops from all 44
+scans and no new data cache. It does not access the historical tests.

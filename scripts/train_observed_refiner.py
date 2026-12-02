@@ -135,6 +135,8 @@ def main(a):
         raise ValueError('Coarse guidance requires joint training and explicit valid strengths')
     if bool(a.aniso_guidance_checkpoint)!=bool(a.aniso_guidance_banks) or (a.aniso_guidance_checkpoint and (not a.coarse_guidance_checkpoint or not 0<=a.aniso_guidance_scale<=2)):
         raise ValueError('Anisotropic guidance requires frozen coarse guidance')
+    if bool(a.aniso_reference_checkpoint)!=bool(a.aniso_reference_weights) or (a.aniso_reference_checkpoint and (not a.aniso_guidance_checkpoint or len(a.aniso_reference_weights)!=len(a.aniso_reference_checkpoint)+1 or len(set([a.aniso_guidance_checkpoint,*a.aniso_reference_checkpoint]))!=len(a.aniso_reference_checkpoint)+1 or any(not math.isfinite(v) or v<=0 for v in a.aniso_reference_weights))):raise ValueError('Invalid complementary anisotropic guidance')
+    if len(a.fine_reference_checkpoint)!=len(a.fine_reference_scales) or (a.fine_reference_checkpoint and (not a.coarse_guidance_checkpoint or len(set(a.fine_reference_checkpoint))!=len(a.fine_reference_checkpoint) or any(not math.isfinite(v) or not 0<v<=2 for v in a.fine_reference_scales) or sum(a.fine_reference_scales)>2 or a.fine_reference_target_batch<1)):raise ValueError('Invalid complementary fine guidance')
     opt=torch.optim.AdamW([{'params':motion_params,'lr':a.lr},{'params':recon_params,'lr':a.lr}],weight_decay=1e-5)
     sched=torch.optim.lr_scheduler.LambdaLR(opt,lambda e:max(.02,(1-min(e,a.epochs)/a.epochs)**.9))
     scaler=torch.cuda.amp.GradScaler()
@@ -153,6 +155,8 @@ def main(a):
             seeds={s.cid:s.recipe['sampling_seed'] for s in scans})
     if a.coarse_guidance_checkpoint:protocol['coarse_guidance']=dict(checkpoint_sha256=hashlib.sha256(a.coarse_guidance_checkpoint.read_bytes()).hexdigest(),fine_scale=a.fine_guidance_scale,coarse_scale=a.coarse_guidance_scale,source='frozen_observed_image_coarse')
     if a.aniso_guidance_checkpoint:protocol['coarse_guidance'].update(aniso_checkpoint_sha256=hashlib.sha256(a.aniso_guidance_checkpoint.read_bytes()).hexdigest(),aniso_scale=a.aniso_guidance_scale,source='frozen_observed_image_coarse_mixture')
+    if a.aniso_reference_checkpoint:protocol['coarse_guidance'].update(aniso_reference_sha256=[hashlib.sha256(x.read_bytes()).hexdigest() for x in a.aniso_reference_checkpoint],aniso_reference_weights=[float(w/sum(a.aniso_reference_weights)) for w in a.aniso_reference_weights])
+    if a.fine_reference_checkpoint:protocol['coarse_guidance'].update(fine_reference_sha256=[hashlib.sha256(x.read_bytes()).hexdigest() for x in a.fine_reference_checkpoint],fine_reference_scales=list(a.fine_reference_scales),fine_reference_target_batch=a.fine_reference_target_batch,source='frozen_observed_complete_image_mixture')
     if teachers:protocol['motion_supervision']=dict(schema=MOTION_LABEL_SCHEMA,source='train_GT_images_only_loss_targets',sha256=teacher_hashes,warmup_weight=a.teacher_weight,joint_weight=a.teacher_joint_weight,joint_fraction=a.teacher_joint_fraction)
     if motion_init:protocol['motion_initialization']=motion_init
     a.out.mkdir(parents=True,exist_ok=True);start=1;best=-float('inf');best_prior=-float('inf');ema=None
@@ -177,6 +181,11 @@ def main(a):
         extra={}
         if a.aniso_guidance_checkpoint:
             extra=dict(aniso_checkpoint=a.aniso_guidance_checkpoint,aniso_dir=a.aniso_guidance_banks,old_scale=a.coarse_guidance_scale,aniso_scale=a.aniso_guidance_scale);effective_coarse_scale=1.
+        if a.aniso_reference_checkpoint:extra.update(aniso_reference_checkpoints=a.aniso_reference_checkpoint,aniso_reference_weights=a.aniso_reference_weights)
+        if a.fine_reference_checkpoint:
+            extra.update(fine_checkpoints=a.fine_reference_checkpoint,fine_scales=a.fine_reference_scales,fine_target_batch=a.fine_reference_target_batch)
+            if not a.aniso_guidance_checkpoint:
+                extra.update(old_scale=a.coarse_guidance_scale);effective_coarse_scale=1.
         guidance=build_guidance(a.coarse_guidance_checkpoint,a.coarse_guidance_banks,scans+vs,{**origins,**{s.cid:s.fixed for s in vs}},p,split,**extra)
     def vscore(m,**kw):return validate(m,vs,guidance=guidance,fine_scale=a.fine_guidance_scale,coarse_scale=effective_coarse_scale,**kw)
     crop_probs={s.cid:crop_sampling_weights(s,origins[s.cid],a.hard_crop_weight) for s in scans} if a.hard_crop_weight else {}
@@ -278,6 +287,8 @@ if __name__=='__main__':
     p.add_argument('--scan-weight-power',type=float,default=1.)
     p.add_argument('--coarse-guidance-checkpoint',type=Path);p.add_argument('--coarse-guidance-banks',type=Path);p.add_argument('--fine-guidance-scale',type=float,default=.75);p.add_argument('--coarse-guidance-scale',type=float,default=.5)
     p.add_argument('--aniso-guidance-checkpoint',type=Path);p.add_argument('--aniso-guidance-banks',type=Path);p.add_argument('--aniso-guidance-scale',type=float,default=.25)
+    p.add_argument('--aniso-reference-checkpoint',type=Path,action='append',default=[]);p.add_argument('--aniso-reference-weights',type=float,nargs='+',default=[])
+    p.add_argument('--fine-reference-checkpoint',type=Path,action='append',default=[]);p.add_argument('--fine-reference-scales',type=float,nargs='+',default=[]);p.add_argument('--fine-reference-target-batch',type=int,default=5)
     p.add_argument('--full-val-every',type=int,default=5);p.add_argument('--smoke',action='store_true');p.add_argument('--subset-json',type=Path)
     p.add_argument('--resume',action='store_true');p.add_argument('--initialize-from',type=Path);p.add_argument('--initialize-motion-from',type=Path);p.add_argument('--no-motion',action='store_true')
     p.add_argument('--teacher-banks',type=Path);p.add_argument('--teacher-weight',type=float,default=.02);p.add_argument('--teacher-joint-weight',type=float,default=.005);p.add_argument('--teacher-joint-fraction',type=float,default=.25)
