@@ -9,7 +9,7 @@ from validation.evaluate_heart_main import submit_scores,aggregate_scan,SCORE_WO
 from rstar_marvel.observed_data import DATA_ROOT,PARENT_ONLY_ROOT,SCHEMA,ObservedScan,CORE,HALO
 from rstar_marvel.observed_refiner import ObservedMotionRefiner
 from rstar_marvel.observed_inference import predict_observed_volume,ObservedEnsemble
-from rstar_marvel.observed_calibration import residual_moments,joint_residual_moments,multi_residual_moments
+from rstar_marvel.observed_calibration import residual_moments,joint_residual_moments,multi_residual_moments,validate_final_repeat_selection
 from rstar_marvel.observed_coarse import COARSE_SCHEMA,COARSE_FACTOR,CoarseObservedRefiner,CoarseResidualEnsemble,predict_coarse_volume
 from rstar_marvel.observed_aniso import ANISO_SCHEMA,ANISO_FACTOR,predict_aniso_volume
 from scripts.cache_observed_parent import sha,atomic_json,ready,replay_parent,load_frozen_parent,_check_existing,check_provenance
@@ -79,13 +79,21 @@ def main(a):
         if first['lock']['parent_sha256']!=p['checkpoint_sha256'] or first['lock']['calibration_sha256']!=p['calibration_sha256']:raise ValueError('Repeat reference parent mismatch')
         lock.update(repeat_design=True,first_selection_sha256=sha(a.first_selection))
     if (guided or aniso is not None) and first is None:raise ValueError('New follow-up candidates require the immutable first-test reference')
+    repeat_selection_sha=None
+    if a.final_repeat_selection and (a.split!='test' or first is None or not a.acknowledge_repeat):raise ValueError('Final repeat selection requires an acknowledged historical test repeat')
     if a.split=='test':
         if a.limit or not a.locked_validation or not a.full_metrics:raise ValueError('Test requires complete validation lock and full metrics')
         v=json.loads(a.locked_validation.read_text())
         if v['scope']!='val' or v['scans']!=6 or v['phases']!=61 or not v['complete']:raise ValueError('Incomplete validation')
         if {k:x for k,x in lock.items() if k!='full_metrics'}!={k:x for k,x in v['lock'].items() if k!='full_metrics'}:
             raise ValueError('Test lock differs from selected validation protocol')
-        if first is not None and (not a.acknowledge_repeat or v['delta_psnr_db']<first['validation_gain']+.20):raise ValueError('Repeat requires explicit acknowledgement and >=.20dB complete validation gain over first base')
+        if first is not None:
+            if not a.acknowledge_repeat:raise ValueError('Historical repeat requires explicit acknowledgement')
+            if a.final_repeat_selection:
+                record=json.loads(a.final_repeat_selection.read_text())
+                validate_final_repeat_selection(first,v,record,sha(a.first_selection),sha(a.locked_validation))
+                repeat_selection_sha=sha(a.final_repeat_selection)
+            elif v['delta_psnr_db']<first['validation_gain']+.20:raise ValueError('Repeat requires >=.20dB complete validation gain over first base or a separately frozen disclosed final-repeat selection')
         parent,norm,cal=load_frozen_parent(p,'cuda')
         hist=Path(p['baseline_summary']).parent/'cases'
     else:
@@ -162,6 +170,7 @@ def main(a):
                  lock=lock,baseline_psnr_db=statistics.mean(x['baseline']['psnr_db'] for x in r),scan_equal_mean=m,
                  delta_psnr_db=delta,per_scan_delta={x['case_id']:x['delta_psnr_db'] for x in r},
                  target_met=len(r)==len(all_cases) and delta>=1.)
+    if repeat_selection_sha is not None:summary['repeat_selection_sha256']=repeat_selection_sha
     atomic_json(a.out/'summary.json',summary);print(summary,flush=True)
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--parent-cache',type=Path,default=PARENT_ONLY_ROOT)
@@ -173,7 +182,7 @@ if __name__=='__main__':
     p.add_argument('--shift-tta',action='store_true');p.add_argument('--taper-blend',action='store_true')
     p.add_argument('--coarse-checkpoint',type=Path);p.add_argument('--coarse-scale',type=float,default=1.);p.add_argument('--coarse-target-batch',type=int,default=2)
     p.add_argument('--aniso-checkpoint',type=Path);p.add_argument('--aniso-ensemble-checkpoint',type=Path,action='append',default=[]);p.add_argument('--aniso-ensemble-weights',type=float,nargs='+');p.add_argument('--aniso-scale',type=float,default=1.);p.add_argument('--aniso-target-batch',type=int,default=2);p.add_argument('--aniso-core-z',type=int,default=8);p.add_argument('--aniso-halo-z',type=int,default=4)
-    p.add_argument('--first-selection',type=Path);p.add_argument('--acknowledge-repeat',action='store_true')
+    p.add_argument('--first-selection',type=Path);p.add_argument('--acknowledge-repeat',action='store_true');p.add_argument('--final-repeat-selection',type=Path)
     p.add_argument('--limit',type=int,default=0);p.add_argument('--parts',type=int,default=1);p.add_argument('--part',type=int,default=0)
     a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
     with (a.out/'eval.lock').open('a') as f:

@@ -248,3 +248,34 @@ The actual batch-size benchmark reduced four-fine-candidate runtime from
 2.382 s to 1.347 s on three representative validation crops, with normalized
 RMS output difference 3.32e-6. Whole-volume validation of the above fixed
 protocol with target batch 11 and shifted contexts is in progress.
+
+The 1,584-crop combined full-data run was pruned after its saved epoch 25
+because no epoch after epoch 10 improved the original fixed validation.
+The wide covariance screen found only +0.00312 dB in-sample from adding its
+checkpoints, with worse leave-one-scan-out gain, so the previously locked
+three-fine solution was retained. No test cases were used for this choice.
+For the final requested historical comparison, a separate immutable
+selection manifest allows one disclosed repeat when the actual complete
+six-scan validation improves at least 0.10 dB over the first locked model
+and has at least 1.0 dB gain over the same parent. This is an explicit
+follow-up to the earlier more conservative 0.20 dB screening margin, which
+remains the default without the final-repeat manifest. The manifest checks
+the original selection hash, complete validation summary hash, and exact
+inference lock; test partitions must agree on its hash. The result is
+reported as a repeat on the same 13 historical scans, not as a second
+independent held-out experiment. No test data enter training, calibration,
+selection or manifest generation.
+
+The complete fixed-protocol full-volume validation is now finished: all
+six scans and 61 cardiac phases, physical fixed-ROI PSNR **32.65575 ->
+33.71524 (+1.05948 dB)**, every scan positive, MSE 1.19961e-6 and
+RMSE 0.00106075. Exact full-volume residual covariance confirms the
+reported actual PSNR (within 1e-6 dB); changing strengths would add only
+0.00869 dB mathematically, so no strength change or further selection was
+made. The final repeat selection manifest SHA256 is
+7206a4cf00265cd97cdbafcbdaf56b999a775de7e605635252ce48d4d0a1d416,
+with actual full-validation summary hash
+9ec1a57522da4eadf4a2826a02cd9a7ca3acf66dd790eec2887df53e78939209.
+The exact frozen protocol is now being evaluated once on the same 13
+historical test scans (131 phases), with all metrics and unchanged fixed
+ROI. No new result is claimed until all test partitions complete.

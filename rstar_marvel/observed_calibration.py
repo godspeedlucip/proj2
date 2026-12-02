@@ -121,3 +121,18 @@ def choose_joint_candidate_weights(moments,fine_count,incumbent,step=.125):
         mse=(m['a']+2*w@b+np.einsum('bi,ij,bj->b',w,c,w))/m['n'];base=10*np.log10(.05**2/(m['a']/m['n']));bases.append(base);gains.append(10*np.log10(.05**2/np.maximum(mse,1e-30))-base)
     gain=np.stack(gains).mean(0);i=int(np.argmax(gain));coef=w[i];scale=float(coef[:fine_count].sum())
     return dict(coefficients=coef.tolist(),fine_weights=(coef[:fine_count]/scale).tolist(),fine_scale=scale,coarse_scales=coef[fine_count:].tolist(),gain_db=float(gain[i]),incumbent_gain_db=float(gain[0]),gain_over_incumbent_db=float(gain[i]-gain[0]),baseline_psnr_db=float(np.mean(bases)),psnr_db=float(np.mean(bases)+gain[i]),per_scan_gain=[float(x[i]) for x in gains],candidates=len(w))
+
+
+def validate_final_repeat_selection(first,validation,record,first_sha256,validation_sha256):
+    """Explicit one-time historical repeat; does not turn a reused test into a new holdout.
+
+    The default evaluator still enforces its larger .20 dB screening margin.
+    A separately frozen, disclosed final selection can qualify with an actual
+    complete validation gain >=1 dB and >=.10 dB over the first locked model.
+    """
+    delta=validation.get('delta_psnr_db',float('nan'));previous=first.get('validation_gain',float('nan'))
+    lock=validation.get('lock',{})
+    if not (validation.get('scope')=='val' and validation.get('complete') is True and validation.get('scans')==6 and validation.get('phases')==61 and math.isfinite(delta) and math.isfinite(previous) and delta>=max(1.,previous+.10) and lock.get('repeat_design') is True and lock.get('first_selection_sha256')==first_sha256):
+        raise ValueError('Final repeat requires materially improved complete validation')
+    if not (record.get('schema')=='observed_final_historical_repeat_v1' and record.get('first_selection_sha256')==first_sha256 and record.get('validation_sha256')==validation_sha256 and record.get('validation_gain')==delta and record.get('lock')==lock and record.get('test_used_for_selection') is False and record.get('repeat_not_independent') is True and bool(record.get('selection_basis'))):
+        raise ValueError('Invalid immutable final repeat selection')

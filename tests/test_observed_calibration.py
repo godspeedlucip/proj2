@@ -52,3 +52,24 @@ def test_joint_candidate_search_preserves_incumbent_and_bounds():
     assert r['coefficients']==[.5,.5,.25]
     assert r['gain_over_incumbent_db']>0
     assert abs(sum(r['fine_weights'])-1.)<1e-12
+
+
+def test_final_repeat_selection_requires_complete_stronger_validation_and_exact_lock():
+    import copy,pytest
+    from rstar_marvel.observed_calibration import validate_final_repeat_selection
+    first={'validation_gain':.925}
+    val={'scope':'val','complete':True,'scans':6,'phases':61,'delta_psnr_db':1.051,
+         'lock':{'schema':'image','parent_sha256':'parent','repeat_design':True,'first_selection_sha256':'first'}}
+    record={'schema':'observed_final_historical_repeat_v1','first_selection_sha256':'first',
+            'validation_sha256':'val','validation_gain':1.051,'lock':val['lock'],
+            'test_used_for_selection':False,'repeat_not_independent':True,
+            'selection_basis':'final strongest complete validation'}
+    assert validate_final_repeat_selection(first,val,record,'first','val') is None
+    for key,bad in [('validation_sha256','wrong'),('first_selection_sha256','wrong'),('test_used_for_selection',True),('repeat_not_independent',False),('validation_gain',1.2),('lock',{}),('selection_basis','')]:
+        v=copy.deepcopy(record);v[key]=bad
+        with pytest.raises(ValueError):validate_final_repeat_selection(first,val,v,'first','val')
+    for key,bad in [('complete',False),('scans',5),('phases',60),('scope','test')]:
+        v=copy.deepcopy(val);v[key]=bad
+        with pytest.raises(ValueError):validate_final_repeat_selection(first,v,record,'first','val')
+    v=copy.deepcopy(val);v['delta_psnr_db']=1.01;r=copy.deepcopy(record);r['validation_gain']=1.01
+    with pytest.raises(ValueError):validate_final_repeat_selection(first,v,r,'first','val')
