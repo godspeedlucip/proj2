@@ -325,3 +325,29 @@ gradient steps and produced finite loss and 100% fixed ROI coverage.
 The complete regression passed 133 tests (16 dependency warnings).
 Formal training now uses the combined existing 1,584 crops from all 44
 scans and no new data cache. It does not access the historical tests.
+
+The full-parameter complete-mixture training was not retained: the best
+fixed epoch 5 gain was +0.93086 dB; the wide 120-patch complement screen
+improved the incumbent by only 0.00035 dB in-sample and worsened
+leave-one-scan-out validation. The earlier frozen model stays unchanged.
+Two conservative follow-up variants preserve pre-existing corrections:
+(1) phase-head-only fine tuning, and (2) a zero-initialized sequence
+attention residual extension with every original mean-model parameter
+frozen. Both real GPU short tests passed. For the first, all 92
+non-phase tensors remained bitwise identical and all 74 phase-head tensors
+changed; for the second, all 166 original tensors remained bitwise
+identical and the new residual head was active. Both formal runs use all
+44 training scans and 528 pre-existing crops, fixed validation, no new
+image artifacts, and no test data. Total regression: 135 passed.
+
+Additional validation-only diagnostics showed increasing the observed
+halo from (8,16,16) to (16,32,32) improved the raw wide proxy from
++1.00704 to +1.02041 dB; joint context fitting +1.02135, leave-one-out
+improvement only 0.00622 dB. This is insufficient by itself to justify a
+new test, and changes no deployed inference geometry. Observed-only
+classical registration (geometric rather than labelled fitting ROI)
+improved the parent-aligned mean by 0.17268 dB standalone, but its
+complement to the selected mixture had negative leave-one-out improvement
+(-0.00452 dB); it is not deployed. The user has explicitly authorized a
+third historical test on the same 13 scans only after further full
+validation improvement, which will be labeled non-independent.

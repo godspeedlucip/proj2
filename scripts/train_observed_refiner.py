@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 from rstar_marvel.observed_data import DATA_ROOT,SCHEMA,ObservedBank,CombinedObservedBank,flip_observed_xy,crop_sampling_weights,observed_scan_loss_weights
 from rstar_marvel.phase_data_v2 import gpu_sample,fixed_target_roi
-from rstar_marvel.observed_refiner import ObservedMotionRefiner,observed_loss,target_alignment_sse,update_ema,initialize_sequence_context,initialize_registration_refiner,initialize_dense_temporal
+from rstar_marvel.observed_refiner import ObservedMotionRefiner,observed_loss,target_alignment_sse,update_ema,initialize_sequence_context,initialize_registration_refiner,initialize_dense_temporal,freeze_except_phase_residual,freeze_except_context_residual
 from rstar_marvel.phase_refiner import jacobian_determinant,restore_motion_state
 from rstar_marvel.observed_motion_labels import MOTION_LABEL_SCHEMA,MotionLabelBank
 from rstar_marvel.observed_guidance import compose_guided_prediction,guided_shared_target,build_guidance
@@ -127,6 +127,13 @@ def main(a):
         if a.architecture!='registration' or op.get('schema')!=SCHEMA or op['model_options']!=kwargs or ck.get('stage') not in ('joint','warmup_prior') or op['parent_sha256']!=p['checkpoint_sha256'] or op['calibration_sha256']!=p['calibration_sha256'] or not set(op['train_ids'])<=set(train) or not set(op['val_ids'])<=set(val):
             raise ValueError('Motion warm start requires compatible no-PAR training checkpoint')
         restore_motion_state(model,ck['model']);motion_init={'sha256':hashlib.sha256(a.initialize_motion_from.read_bytes()).hexdigest(),'epoch':ck['epoch'],'stage':ck['stage']}
+    if a.phase_only:
+        if not a.initialize_from or a.warmup or a.shared_weight!=0 or a.prior_weight!=0 or a.alignment_weight!=0:raise ValueError('Phase-only fine tuning requires a joint warm start and no frozen-branch auxiliary loss')
+        freeze_except_phase_residual(model)
+    if a.context_only:
+        if a.phase_only or not a.initialize_from or a.warmup or a.shared_weight!=0 or a.prior_weight!=0 or a.alignment_weight!=0 or not math.isfinite(a.context_penalty) or a.context_penalty<0:raise ValueError('Context-only fine tuning requires a joint warm start and no frozen-branch auxiliary loss')
+        freeze_except_context_residual(model)
+    elif a.context_penalty!=0:raise ValueError('Context penalty is specific to the frozen-base extension')
     motion_params=[v for n,v in model.named_parameters() if n.startswith('motion_')]
     recon_params=[v for n,v in model.named_parameters() if not n.startswith('motion_')]
     motion=not a.no_motion
@@ -146,6 +153,8 @@ def main(a):
                   targets=a.targets,seed=a.seed,lr=a.lr,warmup=a.warmup,motion_lr_factor=a.motion_lr_factor,
                   shared_weight=a.shared_weight,prior_weight=a.prior_weight,alignment_weight=a.alignment_weight,
                   temporal_weight=a.temporal_weight,motion_selection="fixed_label_alignment",flip_xy=a.flip_xy,hard_crop_weight=a.hard_crop_weight,ema_decay=a.ema_decay,initialization=init,full_val_every=a.full_val_every,scan_loss_weights=weights)
+    if a.phase_only:protocol['phase_only']=True
+    if a.context_only:protocol.update(context_only=True,context_penalty=a.context_penalty)
     if a.scan_weight_power!=1.:protocol['scan_weight_power']=a.scan_weight_power
     if any(s.recipe.get('sampling') for s in scans):
         policy='combined_original_and_corrected_expanded' if a.additional_banks else 'balanced_new_train_error_uniform'
@@ -236,6 +245,9 @@ def main(a):
                     recon_weight=0. if warming else 1.,shared_weight=0. if warming else a.shared_weight,
                     temporal_weight=0. if warming else a.temporal_weight,reference_fields=refs,
                     field_weight=(a.teacher_weight if warming else a.teacher_joint_weight) if use_teacher else 0.)
+            if a.context_only and a.context_penalty:
+                correction=aux['context_residual']*(a.fine_guidance_scale if guided is not None else 1.)
+                loss=loss+a.context_penalty*correction.square()[roi].mean()
             loss=loss*weights[s.cid]
             if not torch.isfinite(loss):raise FloatingPointError('Nonfinite observed loss')
             scaler.scale(loss).backward();scaler.unscale_(opt);torch.nn.utils.clip_grad_norm_(model.parameters(),1.)
@@ -290,7 +302,7 @@ if __name__=='__main__':
     p.add_argument('--aniso-reference-checkpoint',type=Path,action='append',default=[]);p.add_argument('--aniso-reference-weights',type=float,nargs='+',default=[])
     p.add_argument('--fine-reference-checkpoint',type=Path,action='append',default=[]);p.add_argument('--fine-reference-scales',type=float,nargs='+',default=[]);p.add_argument('--fine-reference-target-batch',type=int,default=5)
     p.add_argument('--full-val-every',type=int,default=5);p.add_argument('--smoke',action='store_true');p.add_argument('--subset-json',type=Path)
-    p.add_argument('--resume',action='store_true');p.add_argument('--initialize-from',type=Path);p.add_argument('--initialize-motion-from',type=Path);p.add_argument('--no-motion',action='store_true')
+    p.add_argument('--phase-only',action='store_true');p.add_argument('--context-only',action='store_true');p.add_argument('--context-penalty',type=float,default=0.);p.add_argument('--resume',action='store_true');p.add_argument('--initialize-from',type=Path);p.add_argument('--initialize-motion-from',type=Path);p.add_argument('--no-motion',action='store_true')
     p.add_argument('--teacher-banks',type=Path);p.add_argument('--teacher-weight',type=float,default=.02);p.add_argument('--teacher-joint-weight',type=float,default=.005);p.add_argument('--teacher-joint-fraction',type=float,default=.25)
     a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)
     with (a.out/'train.lock').open('a') as f:

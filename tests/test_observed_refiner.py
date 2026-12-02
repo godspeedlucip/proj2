@@ -97,3 +97,24 @@ def test_dense_temporal_ordered_resample_and_mean_extension():
     torch.testing.assert_close(q,q0,atol=1e-6,rtol=1e-5)
     assert aux['support'].all()
     (q-p[ts]-.05).square().mean().backward();assert b.phase_net.stem.weight.grad[:,25:].abs().sum()>0
+
+
+def test_phase_only_finetuning_preserves_motion_and_shared_parameters():
+    from rstar_marvel.observed_refiner import ObservedMotionRefiner,freeze_except_phase_residual
+    m=ObservedMotionRefiner(width=8,motion_width=4)
+    freeze_except_phase_residual(m)
+    names=[name for name,p in m.named_parameters() if p.requires_grad]
+    assert names and all(name.startswith('phase_net.') for name in names)
+    assert all(not p.requires_grad for name,p in m.named_parameters() if not name.startswith('phase_net.'))
+
+
+def test_context_only_extension_freezes_original_mean_model():
+    import pytest
+    from rstar_marvel.observed_refiner import ObservedMotionRefiner,initialize_sequence_context,freeze_except_context_residual
+    a=ObservedMotionRefiner(width=8,motion_width=4)
+    b=ObservedMotionRefiner(width=8,motion_width=4,architecture='sequence')
+    initialize_sequence_context(b,a.state_dict())
+    freeze_except_context_residual(b)
+    assert all(torch.equal(a.state_dict()[k],b.state_dict()[k]) for k in a.state_dict())
+    assert all(name.startswith('context_')==p.requires_grad for name,p in b.named_parameters())
+    with pytest.raises(ValueError):freeze_except_context_residual(a)

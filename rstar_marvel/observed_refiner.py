@@ -255,6 +255,20 @@ class ObservedMotionRefiner(nn.Module):
         return pred,{'dynamic':dynamic,'support':support,'fields_mm':d,'overflow_mm':overflow,
                      'sampling_grid':grid,'residual':residual,'shared_residual':shared,'aligned_parent_mean':ap,**context_aux}
 
+def freeze_except_phase_residual(model):
+    """Phase-only fine tuning preserves the initialized motion and common correction."""
+    if model.architecture!='mean':raise ValueError('Phase-only mode requires the mean refiner')
+    for name,param in model.named_parameters():param.requires_grad_(name.startswith('phase_net.'))
+    if not any(p.requires_grad for p in model.parameters()):raise ValueError('No phase residual parameters')
+
+
+def freeze_except_context_residual(model):
+    """Train only the identity-initialized temporal attention extension."""
+    if model.architecture!='sequence':raise ValueError('Context-only mode requires the sequence extension')
+    for name,param in model.named_parameters():param.requires_grad_(name.startswith('context_'))
+    if not any(p.requires_grad for p in model.parameters()):raise ValueError('No context residual parameters')
+
+
 def initialize_sequence_context(model,source):
     """Identity extension of a compatible no-PAR mean model; new head is zero."""
     if model.architecture!='sequence':raise ValueError('Requires sequence extension')
