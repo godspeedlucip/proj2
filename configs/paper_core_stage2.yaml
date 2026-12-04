@@ -1,0 +1,14 @@
+model:
+  k: 12
+  channels: [8, 16, 32, 64, 96, 128]
+  profile: paper_core
+loss:
+  intensity_scale: 1000.0
+data:
+  manifest: data/prepared/manifest.jsonl
+  shape: [96, 224, 224]
+training:
+  stage: 2
+  epochs: 30
+output:
+  run_dir: outputs/paper_core_stage2

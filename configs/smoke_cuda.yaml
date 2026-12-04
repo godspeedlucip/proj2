@@ -1,0 +1,19 @@
+# Requires a separately verified CUDA-enabled PyTorch and GPU.
+model:
+  k: 12
+  channels: [2, 4, 4, 8, 8, 8]
+  profile: debug
+data:
+  manifest: data/synthetic/manifest.jsonl
+  shape: [16, 32, 32]
+  synthetic_motion: 2d
+training:
+  stage: 1
+  epochs: 2
+  checkpoint_every: 1
+runtime:
+  device: cuda:0
+  threads: 2
+  deterministic: false
+output:
+  run_dir: outputs/smoke_cuda

@@ -1,0 +1,19 @@
+# Software optimization diagnostic, NOT the paper's training hyperparameters.
+model:
+  k: 12
+  channels: [2, 4, 4, 8, 8, 8]
+  profile: debug
+loss:
+  intensity_scale: 1.0
+data:
+  manifest: data/overfit/manifest.jsonl
+  shape: [16, 32, 32]
+training:
+  stage: 1
+  epochs: 30
+  lr_start: 0.01
+  lr_end: 0.001
+  max_steps: 300
+  checkpoint_every: 50
+output:
+  run_dir: outputs/overfit

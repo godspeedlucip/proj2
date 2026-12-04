@@ -1,0 +1,11 @@
+/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/.pytest_cache/
+/outputs/
+/data/
+/tmp/
+
+/extracted_papers/
+/MARVEL_*.pdf

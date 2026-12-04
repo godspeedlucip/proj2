@@ -1,0 +1,19 @@
+model:
+  k: 12
+  channels: [2, 4, 4, 8, 8, 8]
+  profile: debug
+loss:
+  intensity_scale: 1.0
+data:
+  manifest: data/synthetic/manifest.jsonl
+  shape: [16, 32, 32]
+  synthetic_motion: 2d
+training:
+  stage: 1
+  epochs: 2
+  checkpoint_every: 1
+runtime:
+  device: cpu
+  threads: 2
+output:
+  run_dir: outputs/smoke_stage1
