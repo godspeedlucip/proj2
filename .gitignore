@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+outputs/
+*.tif
+*.tiff
+*.nii
+*.nii.gz
+*.dcm
+*.raw
+*.npz
+*.dll
+*.zip
+settings/heart_only/prior_h_v1/
+settings/heart_only/prior_contrast_lv_v1*
+settings/heart_only/prior_noise_nc_pg_v1_views.csv

@@ -139,14 +139,18 @@ class TigreTool:
         volume: np.ndarray,
         geometry: Any,
         angles: np.ndarray,
+        *,
+        projection_type: str | None = None,
     ) -> np.ndarray:
         """Simulate cone-beam projections with TIGRE's ``Ax`` operator."""
         import tigre
 
+        projection_options = {} if projection_type is None else {"projection_type": projection_type}
         projections = tigre.Ax(
             np.asarray(volume, dtype=np.float32),
             geometry,
             np.asarray(angles, dtype=np.float32),
+            **projection_options,
         )
         return np.asarray(projections, dtype=np.float32)
 
@@ -169,6 +173,8 @@ class TigreTool:
         geometry: Any,
         angles: np.ndarray,
         use_filter: bool = True,
+        *,
+        fdk_filter: str | None = None,
     ) -> np.ndarray:
         """Reconstruct projections with TIGRE FDK or its unfiltered variant."""
         import tigre.algorithms as algorithms
@@ -176,7 +182,8 @@ class TigreTool:
         projections = np.asarray(projections, dtype=np.float32)
         angles = np.asarray(angles, dtype=np.float32)
         if use_filter:
-            reconstruction = algorithms.fdk(projections, geometry, angles)
+            filter_options = {} if fdk_filter is None else {"filter": fdk_filter}
+            reconstruction = algorithms.fdk(projections, geometry, angles, **filter_options)
         else:
             reconstruction = algorithms.fdk_no_filter(projections, geometry, angles)
         return np.asarray(reconstruction, dtype=np.float32)

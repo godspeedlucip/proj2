@@ -41,7 +41,8 @@ def test_each_phase_gt_reprojects_all_scan_angles(tmp_path: Path, monkeypatch):
     projected = []
     reconstructed = []
 
-    def fake_project(volume, geometry, angles):
+    def fake_project(volume, geometry, angles, *, projection_type):
+        assert projection_type == "interpolated"
         projected.append((float(volume[0, 0, 0]), angles.tolist()))
         return np.full((len(angles), 3, 2), volume[0, 0, 0], np.float32)
 
@@ -61,6 +62,7 @@ def test_each_phase_gt_reprojects_all_scan_angles(tmp_path: Path, monkeypatch):
     assert [item[1] for item in projected] == [[0, 1, 2, 3]] * 2
     assert [item[0] for item in reconstructed] == [(4, 3, 2)] * 2
     assert [item[1] for item in reconstructed] == [[0, 1, 2, 3]] * 2
+    assert [item[2]["fdk_filter"] for item in reconstructed] == ["hann", "hann"]
     image = np.asarray(nib.load(str(output / "phase_01_gt.nii.gz")).dataobj)
     mask = np.asarray(nib.load(str(output / "phase_01_gt_valid_mask.nii.gz")).dataobj)
     assert np.max(image) == pytest.approx(0.2)

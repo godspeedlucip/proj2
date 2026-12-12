@@ -1,19 +1,4 @@
-"""Generate a full-view FDK ground-truth volume for each Round 1 phase.
-
-The output grid follows ``generate_round1_contrast_recon.py``: the same
-per-series geometry, source-voxel FOV shift, circular FOV mask, 256-pixel
-  transverse crop or resize and voxel spacing. The CLI saves TIFF by default;
-  NIfTI or both formats can be selected explicitly. Each
-phase CT is projected over the complete scan and reconstructed on its own;
-the prior instead reconstructs the phase-mixed scan. Output names are ``phase_XX_gt`` under
-``outputs/round1_contrast_gt/<series>``.
-When ``fov_source_pixels`` is positive in the settings CSV, FDK reconstructs
-directly on the same wider fixed-size physical grid as the prior and sparse images.
-
-Pass round root, output root, and settings CSV explicitly. Select either
-``--calibration-csv`` or ``--no-calibration`` on every invocation.
-"""
-
+"""Generate per-phase full-angle FDK GT with the reconstruction geometry."""
 from __future__ import annotations
 
 import argparse
@@ -24,6 +9,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from . import heart_grid as heart
+else:
+    import heart_grid as heart
 import nibabel as nib
 import numpy as np
 from scipy.ndimage import affine_transform, zoom
@@ -31,21 +20,46 @@ from scipy.ndimage import affine_transform, zoom
 from generate_pig_first_phase_prior import reconstruct_prior
 from series_calibration import (apply_reconstruction_calibration,
                                 load_series_calibration, validate_calibration_round)
-from generate_round1_contrast_recon import (
-    DEFAULT_ROUND_ROOT,
-    DEFAULT_SETTINGS_CSV,
-    REPO_ROOT,
-    INTENSITY_PROCESSING,
-    POST_CALIBRATION_PROCESSING,
-    SOURCE_PADDING_HU,
-    SeriesSettings,
-    calibrated_volume,
-    discover_series,
-    load_series_settings,
-    save_image,
-    select_series,
-    settings_signature,
-)
+if __package__:
+    from .generate_round1_contrast_recon import (
+        DEFAULT_ROUND_ROOT,
+        DEFAULT_SETTINGS_CSV,
+        REPO_ROOT,
+        FDK_FILTER,
+        INTENSITY_PROCESSING,
+        POST_CALIBRATION_PROCESSING,
+        PROJECTION_TYPE,
+        SOURCE_PADDING_HU,
+        SeriesSettings,
+        apply_external_metal_crop,
+        calibrated_volume,
+        configured_series,
+        discover_series,
+        load_series_settings,
+        save_image,
+        select_series,
+        settings_signature,
+    )
+else:
+    from generate_round1_contrast_recon import (
+        DEFAULT_ROUND_ROOT,
+        DEFAULT_SETTINGS_CSV,
+        REPO_ROOT,
+        FDK_FILTER,
+        INTENSITY_PROCESSING,
+        POST_CALIBRATION_PROCESSING,
+        PROJECTION_TYPE,
+        SOURCE_PADDING_HU,
+        SeriesSettings,
+        apply_external_metal_crop,
+        calibrated_volume,
+        configured_series,
+        discover_series,
+        load_series_settings,
+        save_image,
+        select_series,
+        settings_signature,
+    )
 from utils.tool import MedicalImageTool, TigreTool
 
 
@@ -86,6 +100,9 @@ def phase_grid(
         raise ValueError("Expected a 3-D source shape and spacing")
     if any(v <= 0 or not np.isfinite(v) for v in source_spacing):
         raise ValueError("Source voxel spacing must be finite and positive")
+    if settings.heart_grid is not None:
+        _, offset = settings.heart_grid.output_sampling(source_spacing)
+        return np.array(heart.SHAPE), np.full(3, heart.PITCH), offset
     used_spacing = np.asarray(source_spacing, np.float64) * settings.voxel_spacing_multiplier
     object_fov_yx = (
         np.asarray(settings.n_detector, np.float64)
@@ -120,6 +137,14 @@ def make_phase_gt(
 ) -> (tuple[np.ndarray, tuple[float, float, float]]
       | tuple[np.ndarray, tuple[float, float, float], np.ndarray]):
     """Sample calibrated CT on the same grid and postprocess as sparse FDK."""
+    if settings.heart_grid is not None:
+        source = np.asanyarray(hu)
+        valid = heart.validity_mask(source, settings.heart_grid, source_spacing)
+        calibrated = calibrated_volume(source, polynomial, air_threshold, air_value, apply_air_threshold=False)
+        result = settings.heart_grid.sample(calibrated, source_spacing, 1, np.float32)
+        result[valid == 0] = 0
+        pair = result, (heart.PITCH,) * 3
+        return (*pair, valid) if return_valid_mask else pair
     source_shape = tuple(int(v) for v in hu.shape)
     fov_shape, used_spacing, offset = phase_grid(source_shape, source_spacing, settings)
     source_step = np.ones(3, dtype=np.float64)
@@ -259,6 +284,24 @@ def process_series(
     settings.validate()
     if output_format not in OUTPUT_SUFFIXES:
         raise ValueError(f"Unknown output format: {output_format}")
+    if settings.heart_grid is not None:
+        phase_paths = heart.valid_phases(phase_paths)
+        scan = heart.HeartScan(next(iter(phase_paths.values())), settings)
+        for phase, path in phase_paths.items():
+            heart.check_partner(reconstruction_dir, f"phase_{phase:02d}_reconstruction")
+            views, valid = scan.project(path, scan.angles, with_validity=True)
+            gt = scan.fdk(views, scan.angles)
+            del views
+            gt[valid == 0] = 0
+            if apply_calibration:
+                gt = apply_reconstruction_calibration(gt, polynomial)
+            heart.save_volume(gt, output_dir, f"phase_{phase:02d}_gt", output_format)
+            heart.save_volume(valid, output_dir, f"phase_{phase:02d}_gt_valid_mask", output_format)
+            print(f"  phase {phase:02d}: {len(scan.angles)}-view GT", flush=True)
+        return dict(status="complete", gt_generation=GT_GENERATION, gt_views_per_phase=len(scan.angles),
+                    projection_type=PROJECTION_TYPE, fdk_filter=FDK_FILTER, grid=heart.spatial_metadata(),
+                    gt_voxel_spacing_mm_zyx=[heart.PITCH]*3, phase_shapes_zyx={str(p):list(heart.SHAPE) for p in phase_paths})
+
     phase_shapes: dict[str, list[int]] = {}
     source_shape = None
     source_spacing = None
@@ -272,6 +315,7 @@ def process_series(
         "fov_output_transverse_pixels": settings.fov_output_pixels,
         "fov_source_pixels": settings.fov_source_pixels,
         "fov_mask_diameter_shrink_pixels": settings.fov_mask_shrink_pixels,
+        "fdk_filter": FDK_FILTER,
     }
     source_polynomial = np.poly1d([1.0, 0.0])
     for phase, path in phase_paths.items():
@@ -298,6 +342,7 @@ def process_series(
         elif shape != source_shape or not np.allclose(spacing, source_spacing, rtol=0, atol=1e-5):
             raise ValueError(f"Phase shape or spacing differs from first phase: {path}")
         hu = np.asarray(image.dataobj, dtype=np.float32)
+        hu = apply_external_metal_crop(hu, path, settings.external_metal_crop_csv)
         volume_mu = calibrated_volume(
             hu, source_polynomial, 0.0, 0.0, apply_air_threshold=False,
         )
@@ -305,7 +350,9 @@ def process_series(
         projections = np.empty((settings.n_projections, *settings.n_detector), dtype=np.float32)
         for start in range(0, settings.n_projections, PROJECTION_BATCH_SIZE):
             stop = min(start + PROJECTION_BATCH_SIZE, settings.n_projections)
-            block = TigreTool.project_tigre(volume_mu, geometry, angles[start:stop])
+            block = TigreTool.project_tigre(
+                volume_mu, geometry, angles[start:stop], projection_type=PROJECTION_TYPE,
+            )
             expected_shape = (stop - start, *settings.n_detector)
             if block.shape != expected_shape:
                 raise RuntimeError(f"GT projection shape {block.shape} != {expected_shape}: {path}")
@@ -348,6 +395,8 @@ def process_series(
         gc.collect()
     return {
         "status": "complete",
+        "projection_type": PROJECTION_TYPE,
+        "fdk_filter": FDK_FILTER,
         "calibration_application": "post_fdk" if apply_calibration else "none",
         "source_directory": str(series_dir),
         "phase_files": {str(k): str(v) for k, v in phase_paths.items()},
@@ -383,6 +432,8 @@ def signature(
         "settings": settings_signature(settings),
         "gt_generation": GT_GENERATION,
         "output_format": output_format,
+        "projection_type": PROJECTION_TYPE,
+        "fdk_filter": FDK_FILTER,
         "intensity_processing": (POST_CALIBRATION_PROCESSING if calibration_csv is not None
                                  else INTENSITY_PROCESSING),
         "source_out_of_bounds_value": 0.0,
@@ -441,7 +492,9 @@ def main() -> int:
     series = select_series(discover_series(round_root), round_root, args.series)
     if not series:
         raise FileNotFoundError(f"No contrast-enhanced CT series found under {round_root}")
+    validate_calibration_round(args.settings_csv, round_root)
     settings_by_series = load_series_settings(args.settings_csv.resolve())
+    series = configured_series(series, round_root, settings_by_series)
     for directory, paths in series:
         relative = directory.relative_to(round_root).as_posix()
         if relative not in settings_by_series:
@@ -497,6 +550,7 @@ def main() -> int:
                 record: dict[str, Any] = {"status": "skipped_existing"}
             else:
                 print(f"Processing {relative}", flush=True)
+                (destination / "gt_config.json").unlink(missing_ok=True)
                 record = process_series(
                     directory, phase_paths, destination,
                     polynomial, air_threshold, air_value, settings,

@@ -171,6 +171,8 @@ def reconstruct_prior(
     fov_output_transverse_pixels: int = FOV_OUTPUT_TRANSVERSE_PIXELS,
     fov_source_pixels: int = 0,
     fov_mask_diameter_shrink_pixels: int = FOV_MASK_DIAMETER_SHRINK_PIXELS,
+    measured_geometry: dict[str, np.ndarray] | None = None,
+    fdk_filter: str | None = None,
 ) -> tuple[np.ndarray, tuple[float, float, float]]:
     """Run FDK, optionally directly on a wider fixed-size transverse grid."""
     if tuple(projections.shape[1:]) != tuple(int(v) for v in geometry.nDetector):
@@ -222,11 +224,19 @@ def reconstruct_prior(
         dsd=float(geometry.DSD),
         mode=getattr(geometry, "mode", "cone"),
     )
-    reconstruction = TigreTool.reconstruct_tigre(
-        projections=padded,
-        geometry=fov_geometry,
-        angles=angles,
-    )
+    if measured_geometry is None:
+        filter_options = {} if fdk_filter is None else {"fdk_filter": fdk_filter}
+        reconstruction = TigreTool.reconstruct_tigre(
+            projections=padded, geometry=fov_geometry, angles=angles, **filter_options,
+        )
+    else:
+        import tigre.algorithms as algorithms
+
+        for key in ("DSO", "DSD", "offDetector", "rotDetector"):
+            setattr(fov_geometry, key, measured_geometry[key])
+        reconstruction = algorithms.fdk(
+            padded, fov_geometry, angles, filter=fdk_filter or "hann", dowang=False,
+        )
 
     nz, ny, nx = reconstruction.shape
     z_mm = (np.arange(nz, dtype=np.float64) - (nz - 1) / 2) * float(fov_geometry.dVoxel[0])

@@ -8,23 +8,48 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from . import heart_grid as heart
+else:
+    import heart_grid as heart
+if __package__:
+    from .external_metal_crop import apply_external_metal_crop
+else:
+    from external_metal_crop import apply_external_metal_crop
 import nibabel as nib
 import numpy as np
 from scipy.ndimage import affine_transform, zoom
 
-from generate_round1_contrast_recon import (
-    INTENSITY_PROCESSING,
-    OUTPUT_SUFFIXES,
-    POST_CALIBRATION_PROCESSING,
-    SOURCE_PADDING_HU,
-    SeriesSettings,
-    calibrated_volume,
-    discover_series,
-    load_series_settings,
-    save_selected_image,
-    select_series,
-    settings_signature,
-)
+if __package__:
+    from .generate_round1_contrast_recon import (
+        INTENSITY_PROCESSING,
+        OUTPUT_SUFFIXES,
+        POST_CALIBRATION_PROCESSING,
+        SOURCE_PADDING_HU,
+        SeriesSettings,
+        calibrated_volume,
+        configured_series,
+        discover_series,
+        load_series_settings,
+        save_selected_image,
+        select_series,
+        settings_signature,
+    )
+else:
+    from generate_round1_contrast_recon import (
+        INTENSITY_PROCESSING,
+        OUTPUT_SUFFIXES,
+        POST_CALIBRATION_PROCESSING,
+        SOURCE_PADDING_HU,
+        SeriesSettings,
+        calibrated_volume,
+        configured_series,
+        discover_series,
+        load_series_settings,
+        save_selected_image,
+        select_series,
+        settings_signature,
+    )
 from series_calibration import (
     apply_reconstruction_calibration,
     load_series_calibration,
@@ -62,6 +87,13 @@ def sample_phase_gt(
         raise ValueError("Expected a 3-D CT volume and three voxel spacings")
     if not np.all(np.isfinite(source_spacing) & (source_spacing > 0)):
         raise ValueError("Source voxel spacing must be finite and positive")
+
+    if settings.heart_grid is not None:
+        hu = np.asanyarray(data)
+        valid = heart.validity_mask(hu, settings.heart_grid, spacing)
+        gt = settings.heart_grid.sample(heart.TigreTool.hu_to_mu(hu), spacing, 1, np.float32)
+        gt[valid == 0] = 0
+        return gt, (heart.PITCH,) * 3, valid
 
     detector_fov = (
         np.asarray(settings.n_detector, dtype=np.float64)
@@ -167,20 +199,33 @@ def generate_series(
 ) -> dict[str, Any]:
     source_shape = source_spacing = None
     phase_shapes = {}
+    if settings.heart_grid:
+        phases = heart.valid_phases(phases)
+        reference = heart.source_image(next(iter(phases.values())))
     for phase, path in phases.items():
-        ct = nib.load(str(path))
+        ct = heart.source_image(path, reference) if settings.heart_grid else nib.load(str(path))
         spacing = ct.header.get_zooms()[:3]
         if source_shape is None:
             source_shape, source_spacing = ct.shape, spacing
         elif ct.shape != source_shape or not np.allclose(spacing, source_spacing, rtol=0, atol=1e-5):
             raise ValueError(f"Phase shape or spacing differs from first phase: {path}")
-        gt, output_spacing, valid = sample_phase_gt(ct.dataobj, spacing, settings)
+        if settings.heart_grid:
+            hu = apply_external_metal_crop(np.asanyarray(ct.dataobj), path, settings.external_metal_crop_csv)
+            gt, output_spacing, valid = sample_phase_gt(hu, spacing, settings)
+            del hu
+        else:
+            gt, output_spacing, valid = sample_phase_gt(ct.dataobj, spacing, settings)
         if polynomial is not None:
             gt = apply_reconstruction_calibration(gt, polynomial)
-        if reconstruction is not None:
+        if settings.heart_grid:
+            heart.check_partner(reconstruction, f"phase_{phase:02d}_reconstruction")
+        elif reconstruction is not None:
             check_reconstruction(reconstruction, phase, gt.shape, output_spacing)
         for stem, image in zip(gt_stems(phase), (gt, valid)):
-            save_selected_image(image, destination, stem, output_spacing, output_format)
+            if settings.heart_grid:
+                heart.save_volume(image, destination, stem, output_format)
+            else:
+                save_selected_image(image, destination, stem, output_spacing, output_format)
         phase_shapes[str(phase)] = list(gt.shape)
         print(f"  phase {phase:02d}: GT {gt.shape}", flush=True)
         del ct, gt, valid, image
@@ -262,10 +307,12 @@ def main() -> int:
     args = parse_args()
     round_root = args.round_root.resolve()
     settings_path = args.settings_csv.resolve()
+    validate_calibration_round(args.settings_csv, round_root)
     settings_by_series = load_series_settings(settings_path)
     series = select_series(discover_series(round_root), round_root, args.series)
     if not series:
         raise FileNotFoundError(f"No contrast-enhanced CT series found under {round_root}")
+    series = configured_series(series, round_root, settings_by_series)
     for directory, phases in series:
         relative = directory.relative_to(round_root).as_posix()
         if relative not in settings_by_series:

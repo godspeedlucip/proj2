@@ -1,22 +1,4 @@
-"""Generate class-preserving masks on the Round-1 GT/reconstruction grid.
-
-The source is ``data/pig/AHFP-Round-1/<series>/IMxxxxx_mask.nii.gz``.
-Only phases with a source mask are written. Class IDs are preserved; mask
-resampling supports nearest, linear and cubic B-spline interpolation (the
-``polynomial`` option is an alias for cubic). The
-linear/cubic methods interpolate each foreground class separately, threshold
-the scores, and select the strongest class. The default is linear interpolation
-with a 0.5 threshold. Grid/FOV/crop rules mirror
-``generate_round1_contrast_gt.py``. No masks are copied across phases.
-
-Examples::
-
-    python generate_round1_contrast_mask.py --series Control_1_7569 --list
-    python generate_round1_contrast_mask.py --series Control_1_7569
-    python generate_round1_contrast_mask.py --series Control_1_7569 --phase 1 \
-        --mask-resampling polynomial --mask-threshold 0.5
-"""
-
+"""Resample annotated AHFP phases. The calibrated heart grid uses nearest-neighbor labels."""
 from __future__ import annotations
 
 import argparse
@@ -38,12 +20,17 @@ if not (REPO_ROOT / "generate_round1_contrast_gt.py").is_file():
     REPO_ROOT = REPO_ROOT.parent  # permits staging/testing from data/
 sys.path.insert(0, str(REPO_ROOT))
 
+if __package__:
+    from . import heart_grid as heart
+else:
+    import heart_grid as heart
 from generate_round1_contrast_gt import phase_grid  # noqa: E402
 from generate_round1_contrast_recon import (  # noqa: E402
     DEFAULT_ROUND_ROOT,
     DEFAULT_SETTINGS_CSV,
     OUTPUT_SUFFIXES,
     SeriesSettings,
+    configured_series,
     discover_series,
     load_series_settings,
     save_image,
@@ -59,7 +46,7 @@ DEFAULT_RECON_ROOT = REPO_ROOT / "outputs" / "round1_contrast_recon"
 MASK_NAME = re.compile(r"IM(\d+)_mask\.nii\.gz", re.IGNORECASE)
 
 
-def source_masks(series_dir: Path, ct_paths: dict[int, Path], phase: int | None = None) -> dict[int, Path]:
+def source_masks(series_dir: Path, ct_paths: dict[int, Path], phase: int | None = None, *, heart_only=False) -> dict[int, Path]:
     """Return only annotated phases; never synthesize an unlabelled phase."""
     result: dict[int, Path] = {}
     for path in sorted(series_dir.glob("IM*_mask.nii.gz")):
@@ -67,6 +54,8 @@ def source_masks(series_dir: Path, ct_paths: dict[int, Path], phase: int | None 
         if match is None:
             raise ValueError(f"Unexpected mask filename: {path}")
         source_phase = int(match.group(1))
+        if heart_only and source_phase not in heart.PHASES:
+            continue
         if source_phase not in ct_paths:
             raise ValueError(f"Mask has no same-phase CT: {path}")
         if source_phase in result:
@@ -93,6 +82,9 @@ def _score_to_labels(scores, labels, threshold, shape):
 
 def _sampling_grid(source_shape, source_spacing, settings):
     """Use the exact geometry formulas in make_phase_gt, without CT values."""
+    if settings.heart_grid is not None:
+        step, offset = settings.heart_grid.output_sampling(source_spacing)
+        return np.array(heart.SHAPE), np.full(3, heart.PITCH), step, offset
     fov_shape, used_spacing, offset = phase_grid(source_shape, source_spacing, settings)
     step = np.ones(3, np.float64)
     shape = fov_shape.copy()
@@ -120,7 +112,7 @@ def make_phase_mask(
     source_spacing: tuple[float, float, float],
     settings: SeriesSettings,
     *,
-    resampling: str = "linear",
+    resampling: str | None = None,
     threshold: float = 0.5,
     chunk_depth: int = 32,
 ) -> tuple[np.ndarray, tuple[float, float, float]]:
@@ -129,6 +121,9 @@ def make_phase_mask(
     The input may be a nibabel proxy. Reading slabs limits memory use for
     the original float64 NIfTI segmentation volumes.
     """
+    resampling = resampling or ("nearest" if settings.heart_grid else "linear")
+    if settings.heart_grid and resampling != "nearest":
+        raise ValueError("The isotropic heart profile requires nearest mask resampling")
     if chunk_depth < 1:
         raise ValueError("chunk_depth must be positive")
     if resampling not in ("nearest", "linear", "cubic", "polynomial"):
@@ -178,6 +173,11 @@ def make_phase_mask(
         sampled[z0:z0 + chunk_shape[0]] = chunk
     if not any(value != 0 for value in seen_labels):
         raise ValueError("Source mask has no foreground in the sampled region")
+
+    if settings.heart_grid is not None:
+        if not np.any(sampled):
+            raise ValueError("Mask foreground outside calibrated heart grid")
+        return sampled, tuple(output_spacing)
 
     object_fov_yx = (
         np.asarray(settings.n_detector, np.float64)
@@ -264,13 +264,19 @@ def process_series(
     recon_dir: Path | None = None,
     overwrite: bool = False,
     phase: int | None = None,
-    resampling: str = "linear",
+    resampling: str | None = None,
     threshold: float = 0.5,
     output_format: str = "both",
 ) -> dict[str, Any]:
     if output_format not in OUTPUT_SUFFIXES:
         raise ValueError(f"Unknown output format: {output_format}")
-    masks = source_masks(series_dir, ct_paths, phase)
+    resampling = resampling or ("nearest" if settings.heart_grid else "linear")
+    if settings.heart_grid:
+        ct_paths = heart.valid_phases(ct_paths)
+        reference = heart.source_image(next(iter(ct_paths.values())))
+        if resampling != "nearest":
+            raise ValueError("The isotropic heart profile requires nearest mask resampling")
+    masks = source_masks(series_dir, ct_paths, phase, heart_only=bool(settings.heart_grid))
     if not masks:
         return {"status": "no_source_masks", "source_directory": str(series_dir), "phases": {}}
     planned = output_paths(output_dir, tuple(masks), output_format)
@@ -278,20 +284,26 @@ def process_series(
         raise FileExistsError(f"Mask output exists in {output_dir}; choose a new directory or use --overwrite")
     records = {}
     for phase, mask_path in masks.items():
-        ct = nib.load(str(ct_paths[phase]))
+        ct = heart.source_image(ct_paths[phase], reference) if settings.heart_grid else nib.load(str(ct_paths[phase]))
         original = nib.load(str(mask_path))
         if ct.shape != original.shape or not np.allclose(ct.affine, original.affine, atol=1e-5):
             raise ValueError(f"Phase {phase}: CT and mask source grids differ")
         source_spacing = tuple(float(v) for v in ct.header.get_zooms()[:3])
         mask, spacing = make_phase_mask(original.dataobj, source_spacing, settings,
                                         resampling=resampling, threshold=threshold)
-        if gt_dir is not None:
+        if settings.heart_grid:
+            heart.check_partner(gt_dir, f"phase_{phase:02d}_gt")
+            heart.check_partner(recon_dir, f"phase_{phase:02d}_reconstruction")
+        if gt_dir is not None and not settings.heart_grid:
             _check_partner(gt_dir / f"phase_{phase:02d}_gt.nii.gz", mask, spacing, "GT")
-        if recon_dir is not None:
+        if recon_dir is not None and not settings.heart_grid:
             _check_partner(recon_dir / f"phase_{phase:02d}_reconstruction.nii.gz", mask, spacing, "Reconstruction")
         labels, counts = np.unique(mask, return_counts=True)
         output_dir.mkdir(parents=True, exist_ok=True)
-        save_selected_image(mask, output_dir, f"phase_{phase:02d}_mask",
+        if settings.heart_grid:
+            heart.save_volume(mask, output_dir, f"phase_{phase:02d}_mask", output_format)
+        else:
+            save_selected_image(mask, output_dir, f"phase_{phase:02d}_mask",
                             spacing, output_format)
         records[str(phase)] = {
             "source_ct": str(ct_paths[phase]), "source_mask": str(mask_path),
@@ -360,7 +372,7 @@ def parse_args() -> argparse.Namespace:
                         help="Pig ID or relative series path; may list several")
     parser.add_argument("--phase", type=int, help="Only this annotated source phase")
     parser.add_argument("--mask-resampling", choices=("nearest", "linear", "polynomial", "cubic"),
-                        default="linear", help="Default: linear; polynomial/cubic is third-order B-spline interpolation")
+                        default=None, help="Default: nearest for isotropic heart geometry, otherwise linear; polynomial/cubic is third-order B-spline interpolation")
     parser.add_argument("--mask-threshold", type=float, default=0.5,
                         help="Foreground threshold for linear/polynomial one-hot scores (default: 0.5)")
     parser.add_argument("--list", action="store_true", help="List annotated phases without writing")
@@ -376,13 +388,16 @@ def main() -> int:
     series = select_series(discover_series(round_root), round_root, args.series)
     if not series:
         raise FileNotFoundError(f"No contrast-enhanced CT series found under {round_root}")
+    from series_calibration import validate_calibration_round
+    validate_calibration_round(args.settings_csv, round_root)
     settings_by_series = load_series_settings(args.settings_csv.resolve())
     output_root = args.output_root.resolve()
+    series = configured_series(series, round_root, settings_by_series)
     for directory, ct_paths in series:
         relative = directory.relative_to(round_root).as_posix()
         if relative not in settings_by_series:
             raise ValueError(f"Settings CSV is missing series: {relative}")
-        print(f"{relative}: annotated phases {tuple(source_masks(directory, ct_paths, args.phase))}")
+        print(f"{relative}: annotated phases {tuple(source_masks(directory, ct_paths, args.phase, heart_only=bool(settings_by_series[relative].heart_grid)))}")
     if args.list:
         return 0
 
@@ -391,15 +406,16 @@ def main() -> int:
     failures = 0
     for directory, ct_paths in series:
         relative = directory.relative_to(round_root)
-        masks = source_masks(directory, ct_paths, args.phase)
         settings = settings_by_series[relative.as_posix()]
+        masks = source_masks(directory, ct_paths, args.phase, heart_only=bool(settings.heart_grid))
+        resampling = args.mask_resampling or ("nearest" if settings.heart_grid else "linear")
         destination = output_root / relative
         try:
             if not masks:
                 record = {"status": "no_source_masks", "phases": {}}
             else:
                 config = signature(settings, masks, ct_paths,
-                                   args.mask_resampling, args.mask_threshold,
+                                   resampling, args.mask_threshold,
                                    output_format=args.output_format)
                 if outputs_current(destination, tuple(masks), config) and not args.overwrite:
                     record = {"status": "skipped_existing", "phases": tuple(masks)}
@@ -412,7 +428,7 @@ def main() -> int:
                                    if args.recon_root is not None else None),
                         overwrite=args.overwrite,
                         phase=args.phase,
-                        resampling=args.mask_resampling,
+                        resampling=resampling,
                         threshold=args.mask_threshold,
                         output_format=args.output_format,
                     )

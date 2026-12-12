@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# Preserve the calibration and replay checksums across machines.
+settings/heart_only/** -text !eol whitespace=cr-at-eol
+prior_h_transfer.py text eol=crlf
+prior_noise.py text eol=crlf
