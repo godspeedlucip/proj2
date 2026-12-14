@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>心脏 4D CBCT · 先验校正对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b151d;color:#eef5f9;font:15px/1.6 "Microsoft YaHei",sans-serif}
+main{max-width:1660px;margin:auto;padding:28px 3.2vw}sup,small,p,footer{color:#adbfcb}
+h1{font-size:clamp(20px,2.1vw,33px);letter-spacing:.02em;margin:0 0 9px}
+h1 span{color:#78d7cb;font-weight:500}p{margin:5px 0}button,select{font:inherit;color:#e8f0f5;background:#162731;border:1px solid #3e5364;padding:6px 12px;border-radius:6px}
+button,select,input{cursor:pointer;accent-color:#7ed5c8}button:hover,select:hover{border-color:#8ed9d2}
+nav,section,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}nav{margin:22px 0 17px}
+figure{margin:0;min-width:0}figcaption{font-size:14px;display:flex;justify-content:space-between;margin-bottom:6px;align-items:center;gap:2px}
+figure:nth-child(3) figcaption{color:#85e3d5}figure:first-child{opacity:.94;padding-right:10px;border-right:1px solid #50636e}
+#panel{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}canvas{display:block;width:100%;aspect-ratio:1;background:#000}
+section{margin:16px 0 10px}input{flex:1;min-width:105px}#play{background:#76d4c9;color:#061f2c;border:0;min-width:78px;font-weight:600}
+output,b{font-variant-numeric:tabular-nums}output{min-width:100px}#metrics{margin:18px 0;border-top:1px solid #364959;border-bottom:1px solid #364959;display:grid;grid-template-columns:repeat(4,1fr);padding:14px 0;gap:10px}
+b{display:block;font-size:23px;color:#c5e7ef;font-weight:500}footer{font-size:13px}#err{color:#ffc495}label{color:#b2c8d5}small{font-size:12px}select{margin-left:4px}
+@media(max-width:960px){#panel,#metrics{grid-template-columns:repeat(2,1fr)}main{padding:16px 3vw}figcaption{font-size:12px}small{font-size:10px}}
+</style></head><body><main>
+<h1>心脏 4D CBCT <span> / </span> 先验校正对照</h1>
+<p>左图来自原 H E200 浏览器，仅供定位。请比较中间两图，两者使用同一公开 RSTAR Stage II 权重和同一组分相输入。</p>
+<nav><select id="cycle" aria-label="周期"><option value="cycle1">Cycle 1 · 11 相</option><option value="cycle2">Cycle 2 · 10 相</option></select>
+<label>层位<select id="page"></select></label>
+<label>方案<select id="method"><option value="control">OSCNet · 3000 步</option><option value="osc">OSCNet · 2000 步</option><option value="adapt">OSCNet · 实测条纹微调</option><option value="abhc">ABHC-2 · 二维近似</option></select></label>
+<select id="window" aria-label="显示窗"><option value="normal">常规窗 0 – 0.05</option><option value="tissue">组织窗 0.012 – 0.038</option></select></nav>
+<div id="panel">
+<figure><figcaption>原 H E200<small>独立参考</small></figcaption><canvas></canvas></figure>
+<figure><figcaption>公开 RSTAR<small>原 Prior</small></figcaption><canvas></canvas></figure>
+<figure><figcaption id="selected">公开 RSTAR + OSCNet</figcaption><canvas></canvas></figure>
+<figure><figcaption>第三列 − 第二列<small>±0.001 mm⁻¹</small></figcaption><canvas></canvas></figure>
+</div>
+<section><button id="play">播放</button><button id="prev">上一相</button><input id="pos" type="range" min="1" max="11" value="1" aria-label="相位"><button id="next">下一相</button><output id="label"></output></section>
+<div id="err" role="alert"></div>
+<div id="metrics"></div>
+<footer>图像单位为 mm⁻¹。差值图的中灰为零，白色表示升高，黑色表示降低。左右方向键切换相位。<br>
+第一项为当前层的全相位中位数。其余三项取该周期 9 个定位层 × 全相位的中位数。第 114 层另外提供原浏览器 z = 113 的对照。<br>
+径向与正交读数都包含组织纹理。边缘指标为高梯度区的平均梯度变化。两个周期共用 Prior，真实数据没有配对真值。以上读数不能直接解释为伪影去除率。实测条纹微调使用了同一次扫描的信息。</footer>
+</main><script src="metrics.js"></script><script>
+const $=id=>document.getElementById(id), C=Array.from(document.querySelectorAll('canvas'));
+C.forEach(c=>{c.width=288;c.height=288});
+for(const p of [113,114,131,151,160,171,191,211,222,231]) $('page').add(new Option('第 '+p+' 层 · z '+(p-1),p));
+let frames=null, delta=null, request=0, timer=0, n=11;
+const pct=x=>x===undefined?'未统计':(x>0?'+':'')+x.toFixed(2)+'%';
+function draw(){
+ if(!frames)return;
+ const t=Number($('pos').value),k=$('method').value,i=['osc','abhc','adapt','control'].indexOf(k);
+ [0,1,i+2,i].forEach((j,f)=>C[f].getContext('2d').drawImage(f===3?delta:frames,288*j,(t-1)*288,288,288,0,0,288,288));
+ $('label').textContent='相位 '+String(t).padStart(2,'0')+' / '+n;
+ $('selected').textContent='公开 RSTAR + '+(k==='abhc'?'ABHC-2':'OSCNet');
+ const v=metrics[$('cycle').value][k];
+ $('metrics').innerHTML=[['本层 · 径向',v.pages[$('page').value]],['九层 · 径向',v.radial_pct],['九层 · 正交',v.cross_pct],['九层 · 边缘',v.edge_pct]].map(([name,val])=>'<div>'+name+'<b>'+pct(val)+'</b></div>').join('');
+}
+function stop(){clearInterval(timer);timer=0;$('play').textContent='播放'}
+function step(d){$('pos').value=1+((Number($('pos').value)-1+d+n)%n);draw()}
+function image(src){return new Promise((ok,no)=>{const a=new Image();a.onload=()=>ok(a);a.onerror=no;a.src=src})}
+async function reload(){
+ stop();const id=++request;frames=null;n=$('cycle').value==='cycle1'?11:10;$('pos').max=n;
+ $('play').disabled=true;$('err').textContent='正在读取层面…';
+ C.forEach(c=>c.getContext('2d').clearRect(0,0,288,288));$('metrics').textContent='';
+ const root=$('cycle').value+'_'+$('page').value+'_';
+ try{const pair=await Promise.all([image(root+$('window').value+'.png'),image(root+'diff.png')]);
+ if(id!==request)return;
+ if(pair[0].width!==1728||pair[1].width!==1152||pair.some(a=>a.height!==288*n))throw Error();
+ [frames,delta]=pair;draw();$('play').disabled=false;$('err').textContent='';
+ }catch(e){if(id===request)$('err').textContent='未能读取数据，请保留 viewer 文件夹中的配套文件。'}
+}
+for(const k of ['window','page','cycle'])$(k).onchange=reload;
+$('method').onchange=draw;$('pos').oninput=()=>{stop();draw()};
+$('play').onclick=()=>{if(timer)return stop();timer=setInterval(()=>step(1),250);$('play').textContent='暂停'};
+$('prev').onclick=()=>{stop();step(-1)};$('next').onclick=()=>{stop();step(1)};
+document.onkeydown=e=>{if(!['INPUT','SELECT'].includes(e.target.tagName)&&['ArrowRight','ArrowLeft'].includes(e.key)){stop();step(e.key==='ArrowRight'?1:-1)}};
+reload();
+</script></body></html>

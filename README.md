@@ -1,4 +1,8 @@
-# RSTAR4D：从旋转条纹伪影到可分离 4D 网络
+# RSTAR4D + OSCNet
+
+本分支在静态 Prior 输入端接入完整的 OSCNet。见 [安装、预训练、联合训练与推理](RSTAR-OSCNet/README.md) · [模型接口](RSTAR-OSCNet/model.py) · [联合训练](RSTAR-OSCNet/train_joint.py)。
+
+## RSTAR4D：从旋转条纹伪影到可分离 4D 网络
 
 本 README 主要介绍论文 **RSTAR4D: Rotational Streak Artifact Reduction in 4D CBCT Using Separable 4D Convolutions** 的方法论：作者观察到了什么、为什么选择 4D 网络，以及如何在有限显存和少量病例下完成训练。复现与猪数据适配在文末简述，运行命令见 [README-training.md](README-training.md)。
 
