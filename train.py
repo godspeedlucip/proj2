@@ -7,14 +7,14 @@ import numpy as np
 import torch
 import tifffile as tf
 from alignment import Critic, prior_features, alignment_loss, critic_step, prior_only_optimizer
-from study import (SOURCE, PUBLIC, REAL, SIM, CASE, TEST_Z, HCase, get_network, fingerprint,
+from study import (SOURCE, PUBLIC_REL, REAL, SIM, CASE, TEST_Z, HCase, get_network, fingerprint,
                    normalized, patch)
 
 
 def run(args, weight, tag, cases, targets):
     torch.manual_seed(args.seed)
     supervised_rng, domain_rng = [np.random.default_rng(s) for s in (args.seed, args.seed+1)]
-    path = PUBLIC if args.public else args.checkpoint
+    path = args.code / PUBLIC_REL if args.public else args.checkpoint
     net, norm, loss_cfg = get_network(args.code, path, args.public, args.device)
     from rstar4d.models.model import forward_volume
     from rstar4d.training.losses import compute_loss
@@ -132,7 +132,7 @@ def main():
         p.error("Duplicate target Prior")
     args.out.mkdir(parents=True, exist_ok=True)
     config = dict(vars(args), test_z0=TEST_Z, torch=str(torch.__version__),
-                  checkpoint_sha256=fingerprint(PUBLIC if args.public else args.checkpoint))
+                  checkpoint_sha256=fingerprint(args.code / PUBLIC_REL if args.public else args.checkpoint))
     (args.out/"settings.json").write_text(json.dumps(config, default=str, indent=2,ensure_ascii=False),encoding="utf-8")
     a = run(args, 0., "supervised", cases, targets)
     b = run(args, args.weight, "aligned", cases, targets)

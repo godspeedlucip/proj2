@@ -1,22 +1,22 @@
+/results/
+/repeat/
+*.raw
+*.tif
+*.tiff
+*.dcm
+*.nii
+*.nii.gz
+
+# Keep local data, training state and predictions out of the repository.
 __pycache__/
 *.pyc
-*.egg-info/
-/build/
-/dist/
 /data/
-/runs/
-/validation/artifacts/
-/.runtime/
-/tmp/
-/RSTAR4D.pdf
-
 /weights/
-
-# Local reconstruction, experiment and learned calibration artifacts.
+/runs/
 *.pt
 *.pth
 *.ckpt
 *.h5
-*.npz
 *.npy
+*.npz
 *.log

@@ -13,7 +13,7 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter
 
 from alignment import prior_features
-from study import (SOURCE, PUBLIC, REAL, SIM, CASE, DATA, ROOT, VIEW, TEST_Z, HCase,
+from study import (PUBLIC_REL, REAL, SIM, CASE, DATA, ROOT, VIEW, TEST_Z, HCase,
                    get_network, fingerprint, normalized, read_json)
 
 def load_real(key, prior):
@@ -96,7 +96,7 @@ def feature_scores(net, norm, device, sim, real):
 def run(folder, device, *, replay_case=None):
     settings = json.loads(read_json(folder/"settings.json"))
     code = Path(settings["code"])
-    basepath = PUBLIC if settings["public"] else Path(settings["checkpoint"])
+    basepath = code / PUBLIC_REL if settings["public"] else Path(settings["checkpoint"])
     if (settings["cases"] != [CASE] or len(settings["target"]) != 1 or
             Path(settings["target"][0]).resolve() != REAL.resolve() or Path(settings["source"]).resolve() != SIM.resolve()):
         raise ValueError("Check RSTAR_FDA_CASE, RSTAR_FDA_ROOT and RSTAR_FDA_VIEW for the single-case pilot")

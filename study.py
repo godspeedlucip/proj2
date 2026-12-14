@@ -10,12 +10,12 @@ import tifffile as tf
 import torch
 
 HERE = Path(__file__).resolve().parent
-SOURCE = HERE.parent
-# The training code is part of this checkout. Scanner data and the optional
-# projection replay tools live outside it.
-ROOT = Path(os.environ.get("RSTAR_FDA_ROOT", SOURCE)).expanduser().resolve()
+# The RSTAR Stage II checkout and the experimental data are separate.
+SOURCE = Path(os.environ.get("RSTAR_FDA_CODE", HERE.parent / "RSTAR-pida")).expanduser().resolve()
+ROOT = Path(os.environ.get("RSTAR_FDA_ROOT", HERE.parent)).expanduser().resolve()
 DATA = ROOT / "data/真实数据"
-PUBLIC = SOURCE / "RSTAR/githubcode/checkpoints/checkpoints_Tetris2.pth"
+PUBLIC_REL = Path("RSTAR/githubcode/checkpoints/checkpoints_Tetris2.pth")
+PUBLIC = SOURCE / PUBLIC_REL
 PUBLIC_HASH = "02dd0a7f9e854d36f4d0ae05f53e31dbc017a961a01a4a3554439a0b995ce42d"
 VIEW = Path(os.environ.get("RSTAR_FDA_VIEW", ROOT / "data/viewer_all_z")).expanduser().resolve()
 REAL = VIEW / "cycle1/prior.tif"
