@@ -1,6 +1,8 @@
 # RSTAR4D：从旋转条纹伪影到可分离 4D 网络
 
-最新改进版本见 [RSTAR + STAM 全局先验残差实验](README-GLOBAL-PRIOR-RESIDUAL.md)。
+本分支提供 [RSTAR + FDA 的训练、测试与推理说明](rstar_fda/README.md)。[训练入口](rstar_fda/train.py) 用同一批模拟图块比较纯监督微调与 Prior 特征对齐。推理沿用原有 RSTAR4D Stage II 结构。
+
+另见 [RSTAR + STAM 全局先验残差实验](README-GLOBAL-PRIOR-RESIDUAL.md)。
 
 本 README 主要介绍论文 **RSTAR4D: Rotational Streak Artifact Reduction in 4D CBCT Using Separable 4D Convolutions** 的方法论：作者观察到了什么、为什么选择 4D 网络，以及如何在有限显存和少量病例下完成训练。复现与猪数据适配在文末简述，运行命令见 [README-training.md](README-training.md)。
 

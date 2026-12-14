@@ -1,0 +1,8 @@
+/results/
+/repeat/
+*.raw
+*.tif
+*.tiff
+*.dcm
+*.nii
+*.nii.gz
