@@ -1,142 +1,246 @@
-"""Matched supervised and adversarial fine-tunes. Outputs use the original network's state_dict."""
+"""Train RSTAR4D and the FDA critic together on paired simulations and unpaired priors."""
 from __future__ import annotations
+
 import argparse
+import hashlib
 import json
+import math
 from pathlib import Path
+import sys
+
 import numpy as np
-import torch
 import tifffile as tf
-from alignment import Critic, prior_features, alignment_loss, critic_step, prior_only_optimizer
-from study import (SOURCE, PUBLIC_REL, REAL, SIM, CASE, TEST_Z, HCase, get_network, fingerprint,
-                   normalized, patch)
+import torch
+
+from alignment import RSTARFDA, critic_step
+from rstar4d.models.model import model_from_checkpoint
+from rstar4d.training.checkpoint import atomic_save
+from rstar4d.utils.io import atomic_json
+from study import (PUBLIC, REAL, SIM, CASE, TEST_Z, HCase, fingerprint, get_network,
+                   normalized, patch, starts_for_train)
 
 
-def run(args, weight, tag, cases, targets):
+def settings(args):
+    # No tensors or Path objects in the JSON file or in the resume arguments.
+    return json.loads(json.dumps(vars(args), default=str))
+
+
+def initialize(args, resume):
+    if resume is not None:
+        metadata = resume["weights"].copy()
+        net = model_from_checkpoint(metadata).to(args.device)
+        metadata.pop("state_dict")
+        return net, metadata
+    path = PUBLIC if args.public else args.checkpoint
+    net, norm, loss = get_network(path, args.public, args.device)
+    metadata = dict(schema_version=1, checkpoint_kind="weights", stage=2, model_profile=net.profile,
+                    normalization=norm, intensity_domain="mu", config={"loss": loss})
+    if args.checkpoint:
+        original = torch.load(path, map_location="cpu", weights_only=True)
+        for key in ("config", "stam", "pida_da", "initialization", "calibration_application",
+                    "split", "temporal_topologies"):
+            if key in original:
+                metadata[key] = original[key]
+    return net, metadata
+
+
+def run(args, weight, tag, cases, targets, resume=None):
     torch.manual_seed(args.seed)
-    supervised_rng, domain_rng = [np.random.default_rng(s) for s in (args.seed, args.seed+1)]
-    path = args.code / PUBLIC_REL if args.public else args.checkpoint
-    net, norm, loss_cfg = get_network(args.code, path, args.public, args.device)
-    from rstar4d.models.model import forward_volume
-    from rstar4d.training.losses import compute_loss
-    opt, hook = prior_only_optimizer(net, args.lr)
-    w = net.conv1.conv1.weight
-    initial = {n: v.detach().cpu().clone() for n,v in net.state_dict().items()}
-    critic = Critic(size=args.side).to(args.device)
-    opt_d = torch.optim.Adam(critic.parameters(), lr=args.critic_lr, betas=(0.,.9))
+    supervised_rng = np.random.default_rng(args.seed)
+    domain_rng = np.random.default_rng(args.seed + 1)
+    device = torch.device(args.device)
+    net, metadata = initialize(args, resume)
+    norm = metadata["normalization"]
+    loss_cfg = dict(metadata["config"]["loss"], normalization_scale=norm["scale"],
+                    normalization_offset=norm["offset"])
+    model = RSTARFDA(net, args.side).to(device)
+    opt, opt_d, hook = model.optimizers(args.lr, args.critic_lr, args.scope)
+    stem = net.conv1.conv1.weight
+    initial = {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
     record = []
+    if resume is not None:
+        model.critic.load_state_dict(resume["critic"])
+        opt.load_state_dict(resume["optimizer"])
+        opt_d.load_state_dict(resume["critic_optimizer"])
+        supervised_rng.bit_generator.state = resume["supervised_rng"]
+        domain_rng.bit_generator.state = resume["domain_rng"]
+        torch.set_rng_state(resume["torch_rng"])
+        if device.type == "cuda" and resume["cuda_rng"] is not None:
+            torch.cuda.set_rng_state(resume["cuda_rng"], device)
+        record = list(resume["history"])
+    print(f"{tag} / {args.scope}: RSTAR trainable elements = "
+          f"{stem[:, 1].numel() if hook else sum(p.numel() for p in net.parameters() if p.requires_grad)}, "
+          f"critic = {sum(p.numel() for p in model.critic.parameters()) if weight else 0}", flush=True)
 
-    def random_feature_pair():
-        def one(volumes):
+    def sample_priors():
+        def draw(volumes):
             patches = []
             for _ in range(args.domain_batch):
                 v = volumes[int(domain_rng.integers(len(volumes)))]
-                sl = patch(v.shape, domain_rng, args.depth, args.side)
-                patches.append(v[sl])
-            return prior_features(net, normalized(np.stack(patches), norm, args.device))
-        return one([c.prior for c in cases]), one(targets)
+                patches.append(v[patch(v.shape, domain_rng, args.depth, args.side)])
+            return normalized(np.stack(patches), norm, device)
+        return draw([c.prior for c in cases]), draw(targets)
+
+    def save_training_state():
+        # The discriminator and both Adam states only appear in the resume file.
+        atomic_save(args.out / f"{tag}.last.pt", dict(
+            format="rstar-fda-v1", tag=tag, step=len(record), settings=settings(args),
+            weights=dict(metadata, state_dict=net.state_dict()), critic=model.critic.state_dict(),
+            optimizer=opt.state_dict(), critic_optimizer=opt_d.state_dict(), history=record,
+            supervised_rng=supervised_rng.bit_generator.state, domain_rng=domain_rng.bit_generator.state,
+            torch_rng=torch.get_rng_state(),
+            cuda_rng=torch.cuda.get_rng_state(device) if device.type == "cuda" else None))
 
     def magnitude(loss):
-        return torch.autograd.grad(loss, w, retain_graph=True)[0][:,1].norm().item()
+        return torch.autograd.grad(loss, stem, retain_graph=True)[0][:, 1].norm().item()
 
-    for i in range(1, args.steps+1):
+    for i in range(len(record) + 1, args.steps + 1):
         log = dict(step=i)
-        diagnostic = i in (1,args.steps) or not i%20
+        diagnostic = i in (1, args.steps) or i % 20 == 0
+        opt.zero_grad(set_to_none=True)
+        # Maximize the domain gap minus the gradient penalty. No RSTAR graph here.
         if weight:
             for _ in range(args.ncritic):
                 with torch.no_grad():
-                    s, r = random_feature_pair()
-                gap, gp = critic_step(critic, opt_d, s, r, args.gp)
+                    sim, real = model.features(*sample_priors())
+                gap, gp = critic_step(model.critic, opt_d, sim, real, args.gp)
             log.update(critic_gap=gap.item(), gp=gp.item())
-        opt.zero_grad(set_to_none=True)
-        c = cases[int(supervised_rng.integers(len(cases)))]
-        sl = patch(c.prior.shape, supervised_rng, args.depth, args.side)
-        x, gt, mask = c.batch(sl, norm, args.device)
-        y = forward_volume(net, x)
-        recon = compute_loss(y, gt, mask, 2, loss_cfg)["total"]
-        log.update(case=c.name, zyx=[a.start for a in sl], recon=recon.item())
-        loss = recon
-        if weight:
-            align = alignment_loss(critic, *random_feature_pair())
-            loss = recon + weight*align
-            log["align"] = align.item()
-            if diagnostic:
-                log.update(grad_recon=magnitude(recon), grad_align_weighted=magnitude(weight*align))
-        if not torch.isfinite(loss):
+
+        # Minimize the combined objective, retaining both paths to the shared stem.
+        case = cases[int(supervised_rng.integers(len(cases)))]
+        sl = patch(case.prior.shape, supervised_rng, args.depth, args.side)
+        batch = case.batch(sl, norm, device)
+        terms = model.objectives(batch, loss_cfg, sample_priors() if weight else None, weight)
+        log.update(case=case.name, zyx=[a.start for a in sl], **{k: v.item() for k, v in terms.items()})
+        if not torch.isfinite(terms["total"]):
             raise FloatingPointError("Non-finite training objective")
-        loss.backward()
-        if not torch.isfinite(w.grad).all() or w.grad[:,0].count_nonzero().item():
-            raise FloatingPointError("Invalid or unmasked gradient")
+        if diagnostic and weight:
+            log.update(grad_recon=magnitude(terms["recon"]),
+                       grad_align_weighted=magnitude(weight * terms["align"]))
+        terms["total"].backward()
+        grad_norm = torch.nn.utils.clip_grad_norm_(net.parameters(), float("inf"), error_if_nonfinite=True)
+        if stem.grad is None or (hook and stem.grad[:, 0].count_nonzero().item()):
+            raise FloatingPointError("Missing stem gradient or unmasked phase gradient")
+        log["grad_norm"] = grad_norm.item()
         opt.step()
         record.append(log)
         if diagnostic:
             print(tag, log, flush=True)
-    hook.remove()
+        if i % args.save_every == 0 or i == args.steps:
+            save_training_state()
+
+    if hook:
+        hook.remove()
+    after = {n: v.detach().cpu() for n, v in net.state_dict().items()}
+    changed = [n for n, v in after.items() if not torch.equal(initial[n], v)]
     key = "conv1.conv1.weight"
-    after = {n:v.detach().cpu() for n,v in net.state_dict().items()}
-    changed = [n for n,v in after.items() if not torch.equal(initial[n], v)]
-    if changed != [key] or not torch.equal(initial[key][:,0],after[key][:,0]):
-        raise AssertionError("Unexpected state change: "+repr(changed))
-    # Save a standard inference checkpoint, without inherited optimizer/EMA state.
-    export = dict(schema_version=1, checkpoint_kind="weights", state_dict=after, stage=2,
-                  model_profile=net.profile, normalization=norm,
-                  intensity_domain="mu", config={"loss":loss_cfg})
-    if not args.public:
-        original = torch.load(path, map_location="cpu", weights_only=True)
-        for k in ("config","stam","pida_da","initialization","calibration_application",
-                  "split","temporal_topologies"):
-            if k in original:
-                export[k] = original[k]
-    export["adaptation"] = dict(base_sha256=fingerprint(path), public=args.public, weight=weight,
-                                steps=args.steps, seed=args.seed, changed=changed, input_channel=1)
-    torch.save(export, args.out / f"{tag}.pt")
-    (args.out / f"{tag}.json").write_text(json.dumps(record, indent=2,allow_nan=False),encoding="utf-8")
+    if args.scope == "prior-only":
+        if changed != [key] or not torch.equal(initial[key][:, 0], after[key][:, 0]):
+            raise AssertionError("Unexpected parameter changes: " + repr(changed))
+    elif not changed:
+        raise AssertionError("No RSTAR parameters changed")
+    adaptation = dict(base_sha256=args.checkpoint_sha256, public=args.public, scope=args.scope,
+                      weight=weight, steps=args.steps, seed=args.seed, changed=changed,
+                      input_channel=1 if args.scope == "prior-only" else None)
+    atomic_save(args.out / f"{tag}.pt", dict(metadata, state_dict=after, adaptation=adaptation))
+    atomic_json(args.out / f"{tag}.json", record)
     return record
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
+def parse(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    # Resume a single arm to a new directory without requiring its original weight file.
+    if "--resume" in argv or any(arg.startswith("--resume=") for arg in argv):
+        p.add_argument("--resume", type=Path, required=True)
+        p.add_argument("--steps", type=int, required=True, help="New total steps")
+        p.add_argument("--out", type=Path, required=True)
+        p.add_argument("--device")
+        opts = p.parse_args(argv)
+        saved = torch.load(opts.resume, map_location="cpu", weights_only=True)
+        if saved.get("format") != "rstar-fda-v1" or saved.get("tag") not in ("aligned", "supervised"):
+            p.error("Expected an FDA training state (*.last.pt)")
+        if opts.steps <= saved["step"] or saved["step"] != len(saved["history"]):
+            p.error("Check saved step count and increase --steps")
+        args = argparse.Namespace(**saved["settings"])
+        args.source = Path(args.source)
+        args.target = [Path(v) for v in args.target]
+        args.checkpoint = Path(args.checkpoint) if args.checkpoint else None
+        args.mode = "joint" if saved["tag"] == "aligned" else "supervised"
+        args.steps, args.out, args.device = opts.steps, opts.out, opts.device or args.device
+        args.resumed_from = str(opts.resume.resolve())
+        return args, saved
+
     group = p.add_mutually_exclusive_group(required=True)
-    group.add_argument("--public", action="store_true", help="Explicitly use respiratory Stage II")
-    group.add_argument("--checkpoint", type=Path, help="Versioned Stage II model")
-    p.add_argument("--code", type=Path, default=SOURCE)
+    group.add_argument("--public", action="store_true", help="Start from the bundled respiratory Stage II weights")
+    group.add_argument("--checkpoint", type=Path, help="Start from a versioned Stage II checkpoint")
+    group.add_argument("--scratch", action="store_true", help="Randomly initialize pig_ordered_v1")
+    group.add_argument("--resume", type=Path, help="Use --resume FILE --steps TOTAL --out NEW_DIR [--device DEVICE]")
+    p.add_argument("--mode", choices=("joint", "supervised", "paired"), default="joint",
+                   help="FDA only run, supervised control, or both matched runs")
+    p.add_argument("--scope", choices=("full", "prior-only"), default="full",
+                   help="Train the full reconstructor or reproduce the 144-coefficient pilot")
     p.add_argument("--source", type=Path, default=SIM)
-    p.add_argument("--cases", nargs="+", default=[CASE] if CASE else None,
-                   required=not CASE, help="Relative paths below h_pair")
-    p.add_argument("--target", nargs="+", type=Path, default=[REAL], help="Unique unpaired ZYX priors")
-    p.add_argument("--device", default="cuda")
-    p.add_argument("--steps", type=int, default=200)
-    p.add_argument("--lr", type=float, default=1e-4)
-    p.add_argument("--critic-lr", type=float, default=1e-4)
-    p.add_argument("--ncritic", type=int, default=5)
-    p.add_argument("--gp", type=float, default=10.)
-    p.add_argument("--weight", type=float, default=.01)
+    ids = p.add_mutually_exclusive_group()
+    ids.add_argument("--cases", nargs="+", help="Relative series paths under h_pair")
+    ids.add_argument("--case-list", type=Path, help="UTF-8 file, one relative series path per line")
+    p.add_argument("--target", nargs="+", type=Path, help="Unpaired real ZYX prior TIFFs")
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    p.add_argument("--steps", type=int, default=200, help="Optimizer steps per arm")
+    p.add_argument("--save-every", type=int, default=100, help="Interval between resumable saves")
+    p.add_argument("--lr", type=float, default=1e-4, help="RSTAR learning rate")
+    p.add_argument("--critic-lr", type=float, default=1e-4, help="FDA critic learning rate")
+    p.add_argument("--ncritic", type=int, default=5, help="Critic updates per RSTAR step")
+    p.add_argument("--gp", type=float, default=10., help="Gradient penalty")
+    p.add_argument("--weight", type=float, default=.01, help="FDA loss multiplier")
     p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--side", type=int, default=64)
     p.add_argument("--depth", type=int, default=8)
     p.add_argument("--domain-batch", type=int, default=2)
     p.add_argument("--out", type=Path, required=True)
-    args = p.parse_args()
-    if (min(args.depth,args.steps,args.ncritic,args.domain_batch,args.gp,args.weight) <= 0
-            or args.depth%2 or args.side%8 or not 16 <= args.side <= 256):
-        p.error("Invalid patch or training parameters")
+    args = p.parse_args(argv)
+    if args.case_list:
+        lines = args.case_list.read_text(encoding="utf-8-sig").splitlines()
+        args.cases = [line.strip() for line in lines if line.strip()]
+    elif not args.cases and CASE:
+        args.cases = [CASE]
+    if not args.cases:
+        p.error("Supply --cases or --case-list")
+    if args.scratch and args.scope != "full":
+        p.error("A randomly initialized decoder requires --scope full")
+    positive = (args.depth, args.steps, args.save_every, args.ncritic, args.domain_batch,
+                args.gp, args.weight, args.lr, args.critic_lr)
+    if (not all(math.isfinite(x) and x > 0 for x in positive) or args.seed < 0 or
+            args.depth % 2 or args.side % 8 or args.side < 16):
+        p.error("Check learning rates, weights, number of steps and patch dimensions")
+    args.source = args.source.resolve()
+    args.target = [] if args.mode == "supervised" else [v.resolve() for v in args.target or [REAL]]
+    if args.checkpoint:
+        args.checkpoint = args.checkpoint.resolve()
+    args.checkpoint_sha256 = None if args.scratch else fingerprint(PUBLIC if args.public else args.checkpoint)
+    return args, None
+
+
+def main(argv=None):
+    args, resume = parse(sys.argv[1:] if argv is None else argv)
     if args.out.exists() and any(args.out.iterdir()):
-        p.error("Use a new output directory")
+        raise ValueError("Use a new output directory")
     torch.set_num_threads(4)
     cases = [HCase(args.source, k) for k in args.cases]
     targets = [tf.imread(p) for p in args.target]
-    if any(p.shape != (256,288,288) or p.dtype != np.float32 or not np.isfinite(p).all()
-           for p in targets+[v.prior for v in cases]):
-        p.error("Expected finite float32 ZYX 256x288x288 in inverse mm")
-    import hashlib
+    for v in targets + [case.prior for case in cases]:
+        if v.ndim != 3 or v.dtype != np.float32 or not np.isfinite(v).all():
+            raise ValueError("Expected finite float32 ZYX priors in inverse mm")
+        if min(v.shape[1:]) < args.side + 32 or not starts_for_train(v.shape[0], args.depth):
+            raise ValueError(f"Volume {v.shape} too small for this patch, margin and held-out slabs")
     if len({hashlib.sha256(v.tobytes()).digest() for v in targets}) != len(targets):
-        p.error("Duplicate target Prior")
+        raise ValueError("Duplicate target Prior")
     args.out.mkdir(parents=True, exist_ok=True)
-    config = dict(vars(args), test_z0=TEST_Z, torch=str(torch.__version__),
-                  checkpoint_sha256=fingerprint(args.code / PUBLIC_REL if args.public else args.checkpoint))
-    (args.out/"settings.json").write_text(json.dumps(config, default=str, indent=2,ensure_ascii=False),encoding="utf-8")
-    a = run(args, 0., "supervised", cases, targets)
-    b = run(args, args.weight, "aligned", cases, targets)
-    if any((x["case"],x["zyx"]) != (y["case"],y["zyx"]) for x,y in zip(a,b)):
+    atomic_json(args.out / "settings.json", dict(settings(args), test_z0=TEST_Z, torch=str(torch.__version__)))
+    if args.mode in ("supervised", "paired"):
+        a = run(args, 0., "supervised", cases, targets, resume)
+    if args.mode in ("joint", "paired"):
+        b = run(args, args.weight, "aligned", cases, targets, resume)
+    if args.mode == "paired" and any((x["case"], x["zyx"]) != (y["case"], y["zyx"]) for x, y in zip(a, b)):
         raise AssertionError("Mismatched supervised patches")
 
 

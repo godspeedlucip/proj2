@@ -2,16 +2,14 @@
 import json
 import os
 from pathlib import Path
-import sys
 import unittest
 import torch
 from torch import nn
 
-from study import HERE, SOURCE, PUBLIC, TEST_Z, get_network, starts_for_train
+from study import HERE, PUBLIC, TEST_Z, get_network, starts_for_train
 from alignment import (Critic, prior_features, alignment_loss, critic_step, gradient_penalty,
                        prior_only_optimizer)
 
-sys.path.insert(0, str(SOURCE))
 from rstar4d.models.model import forward_volume, create_model, model_from_checkpoint
 from rstar4d.training.checkpoint import load_checkpoint
 
@@ -37,7 +35,7 @@ class TestAlignment(unittest.TestCase):
         self.assertEqual(b.grad.sum().item(),-2.)
 
     def test_critic_update_cannot_change_encoder(self):
-        net,_,_ = get_network(SOURCE,PUBLIC,True,"cpu")
+        net,_,_ = get_network(PUBLIC,True,"cpu")
         d = Critic(size=24)
         opt = torch.optim.Adam(d.parameters())
         saved = next(d.parameters()).detach().clone()
@@ -51,7 +49,7 @@ class TestAlignment(unittest.TestCase):
         self.assertGreater(net.conv1.conv1.weight.grad[:,1].abs().sum().item(),0.)
 
     def test_original_output_and_input_mask(self):
-        net,_,_ = get_network(SOURCE,PUBLIC,True,"cpu")
+        net,_,_ = get_network(PUBLIC,True,"cpu")
         for t in [10,11]:
             x = torch.randn(1,2,t,4,24,24)
             before = forward_volume(net,x).detach()

@@ -13,7 +13,7 @@ from PIL import Image
 from scipy.ndimage import gaussian_filter
 
 from alignment import prior_features
-from study import (PUBLIC_REL, REAL, SIM, CASE, DATA, ROOT, VIEW, TEST_Z, HCase,
+from study import (PUBLIC, REAL, SIM, CASE, DATA, ROOT, VIEW, TEST_Z, HCase,
                    get_network, fingerprint, normalized, read_json)
 
 def load_real(key, prior):
@@ -95,12 +95,14 @@ def feature_scores(net, norm, device, sim, real):
 @torch.no_grad()
 def run(folder, device, *, replay_case=None):
     settings = json.loads(read_json(folder/"settings.json"))
-    code = Path(settings["code"])
-    basepath = code / PUBLIC_REL if settings["public"] else Path(settings["checkpoint"])
+    if settings.get("mode", "paired") != "paired":
+        raise ValueError("The three-way pilot comparison requires --mode paired")
+    basepath = PUBLIC if settings["public"] else (
+        None if settings.get("scratch") else Path(settings["checkpoint"]))
     if (settings["cases"] != [CASE] or len(settings["target"]) != 1 or
             Path(settings["target"][0]).resolve() != REAL.resolve() or Path(settings["source"]).resolve() != SIM.resolve()):
         raise ValueError("Check RSTAR_FDA_CASE, RSTAR_FDA_ROOT and RSTAR_FDA_VIEW for the single-case pilot")
-    if fingerprint(basepath) != settings["checkpoint_sha256"]:
+    if basepath and fingerprint(basepath) != settings["checkpoint_sha256"]:
         raise ValueError("Base checkpoint mismatch")
     if settings.get("replay_gate") and replay_case is None:
         raise ValueError("Rebuild the controlled projections with factorial.py")
@@ -113,7 +115,9 @@ def run(folder, device, *, replay_case=None):
     scores, all_real = {}, {k:[] for k in getter}
     for method in methods:
         path = basepath if method=="base" else folder/(method+".pt")
-        model, norm, _ = get_network(code,path,method=="base" and settings["public"],device)
+        if path is None:
+            torch.manual_seed(settings["seed"])
+        model, norm, _ = get_network(path,method=="base" and settings["public"],device)
         from rstar4d.inference.sliding_window import predict_volume
         def predict(read, p):
             return np.stack([predict_volume(model,read(sl(z)),p[sl(z)],norm,

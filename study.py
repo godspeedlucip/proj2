@@ -1,21 +1,17 @@
-"""Stage II access and read-only H TIFF inputs shared by the pilot and evaluation."""
+"""Stage II initialization and read-only H TIFF inputs for training and evaluation."""
 from __future__ import annotations
 from pathlib import Path
 import hashlib
 import json
 import os
-import sys
 import numpy as np
 import tifffile as tf
 import torch
 
 HERE = Path(__file__).resolve().parent
-# The RSTAR Stage II checkout and the experimental data are separate.
-SOURCE = Path(os.environ.get("RSTAR_FDA_CODE", HERE.parent / "RSTAR-pida")).expanduser().resolve()
 ROOT = Path(os.environ.get("RSTAR_FDA_ROOT", HERE.parent)).expanduser().resolve()
 DATA = ROOT / "data/真实数据"
-PUBLIC_REL = Path("RSTAR/githubcode/checkpoints/checkpoints_Tetris2.pth")
-PUBLIC = SOURCE / PUBLIC_REL
+PUBLIC = HERE / "RSTAR/githubcode/checkpoints/checkpoints_Tetris2.pth"
 PUBLIC_HASH = "02dd0a7f9e854d36f4d0ae05f53e31dbc017a961a01a4a3554439a0b995ce42d"
 VIEW = Path(os.environ.get("RSTAR_FDA_VIEW", ROOT / "data/viewer_all_z")).expanduser().resolve()
 REAL = VIEW / "cycle1/prior.tif"
@@ -36,17 +32,16 @@ def fingerprint(p):
     return digest.hexdigest()
 
 
-def get_network(code, checkpoint, public, device):
-    sys.path.insert(0, str(code.resolve()))
-    from rstar4d.models.model import model_from_checkpoint
-    if public:
-        if fingerprint(checkpoint) != PUBLIC_HASH:
-            raise ValueError("Unknown public Stage II file")
-    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    if public:
+def get_network(checkpoint, public, device):
+    from rstar4d.models.model import create_model, model_from_checkpoint
+    if public and fingerprint(checkpoint) != PUBLIC_HASH:
+        raise ValueError("Unknown public Stage II file")
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True) if checkpoint else None
+    if public or state is None:
         norm = dict(offset=0., scale=.02)
         loss = dict(kind="public_code", ssim_weight=.1, l1_weight=1.)
-        model = model_from_checkpoint(state, stage=2, profile="official_v1")
+        model = (model_from_checkpoint(state, stage=2, profile="official_v1") if public
+                 else create_model(2, "pig_ordered_v1"))
     else:
         if state.get("stage") != 2 or "state_dict" not in state or "model_profile" not in state:
             raise ValueError("Need a versioned Stage II checkpoint (no automatic fallback)")
@@ -54,8 +49,6 @@ def get_network(code, checkpoint, public, device):
             raise ValueError("Only physical attenuation input is supported")
         norm = state["normalization"]
         loss = state["config"]["loss"].copy()
-        if any(v for k,v in loss.items() if k.startswith("prior_") and k.endswith("_weight")):
-            raise ValueError("Auxiliary supervision requires integration into the original trainer")
         model = model_from_checkpoint(state)
     if not np.isfinite([norm["offset"],norm["scale"]]).all() or norm["scale"] <= 0:
         raise ValueError("Invalid normalization")
@@ -87,8 +80,11 @@ class HCase:
             raise ValueError("Inconsistent H input / GT " + rel)
         self.name = info["case"]
         self.prior = tf.memmap(p / "prior_image.tif", mode="r")
+        n = len(h["phase_view_indices"])
+        if n < 2:
+            raise ValueError("RSTAR requires at least two phases")
         def read(folder, suffix):
-            return [tf.memmap(folder / f"phase_{i:02d}_{suffix}.tif", mode="r") for i in range(1, 11)]
+            return [tf.memmap(folder / f"phase_{i:02d}_{suffix}.tif", mode="r") for i in range(1, n+1)]
         self.phase, self.gt, self.valid = read(p, "reconstruction"), read(g, "gt"), read(g, "gt_valid_mask")
         if any(v.shape != self.prior.shape for v in self.phase+self.gt+self.valid):
             raise ValueError("Volume shape mismatch")

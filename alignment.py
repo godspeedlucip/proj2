@@ -4,6 +4,9 @@ No replacement layers or critic state are needed at inference.
 from __future__ import annotations
 import torch
 from torch import nn
+from rstar4d.models.model import forward_volume
+from rstar4d.training.losses import compute_loss
+from rstar4d.training.prior_supervision import has_prior_supervision, prior_supervision_loss
 
 
 class Critic(nn.Module):
@@ -81,3 +84,59 @@ def prior_only_optimizer(model, lr):
     mask[:, 1] = 1
     hook = kernel.register_hook(lambda g: g * mask)
     return torch.optim.Adam([kernel], lr=lr, weight_decay=0.), hook
+
+
+class RSTARFDA(nn.Module):
+    """One reconstruction network and a training-only WGAN-GP critic.
+
+    The two domains share the actual Stage II stem. The critic never receives
+    the reconstructed image or the simulated ground truth.
+    """
+
+    def __init__(self, rstar, side=64):
+        super().__init__()
+        if getattr(rstar, "stage", None) != 2:
+            raise ValueError("RSTARFDA requires Stage II")
+        self.rstar = rstar
+        self.critic = Critic(channels=rstar.conv1.conv1.out_channels, size=side)
+
+    def forward(self, x, return_aux=False):
+        """Reconstruct all phases from [B,2,T,Z,Y,X]. No critic on this path."""
+        return forward_volume(self.rstar, x, return_aux=return_aux)
+
+    def features(self, source_prior, real_prior):
+        return prior_features(self.rstar, source_prior), prior_features(self.rstar, real_prior)
+
+    def objectives(self, batch, loss_config, priors=None, weight=0.):
+        """Differentiable RSTAR objective, with the critic fixed during this step."""
+        x, target, valid = batch
+        if has_prior_supervision(loss_config):
+            prediction, aux = self(x, return_aux=True)
+            extra = prior_supervision_loss(aux, x[:, 1:2], target, valid, loss_config)["total"]
+        else:
+            prediction, extra = self(x), 0.
+        recon = compute_loss(prediction, target, valid, 2, loss_config)["total"] + extra
+        terms = {"recon": recon, "total": recon}
+        if weight:
+            if priors is None:
+                raise ValueError("FDA requires both simulated and real priors")
+            terms["align"] = alignment_loss(self.critic, *self.features(*priors))
+            terms["total"] = recon + weight * terms["align"]
+        return terms
+
+    def optimizers(self, lr, critic_lr, scope="full"):
+        """Call once per run after moving the complete module to its device."""
+        self.train()
+        if scope == "prior-only":
+            optimizer, hook = prior_only_optimizer(self.rstar, lr)
+        elif scope == "full":
+            self.rstar.requires_grad_(True)
+            # Preserve the frozen reference transformer in optional STAM checkpoints.
+            if self.rstar.stam is not None:
+                self.rstar.stam.sam.requires_grad_(False)
+            optimizer = torch.optim.Adam((p for p in self.rstar.parameters() if p.requires_grad), lr=lr)
+            hook = None
+        else:
+            raise ValueError(f"Unknown training scope: {scope}")
+        critic_optimizer = torch.optim.Adam(self.critic.parameters(), lr=critic_lr, betas=(0., .9))
+        return optimizer, critic_optimizer, hook

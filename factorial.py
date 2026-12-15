@@ -12,13 +12,17 @@ import tifffile as tf
 import train
 import evaluate
 from replay import paired_projections, reconstruct, SLICES, profiles
-from study import CASE, SIM, SOURCE, PUBLIC, REAL, HERE, TEST_Z, HCase, fingerprint, read_json
+from study import CASE, SIM, REAL, HERE, HCase, fingerprint, read_json
 
 
 def run(base, seeds, out, device):
     config = json.loads(read_json(base / "pilot/settings.json"))
-    if not config["public"] or config["cases"] != [CASE]:
-        raise ValueError("Expected the public Stage II pilot matching RSTAR_FDA_CASE")
+    if (not config["public"] or config["cases"] != [CASE]
+            or config.get("mode", "paired") != "paired"
+            or config.get("scope", "prior-only") != "prior-only"):
+        raise ValueError("Expected the public --mode paired --scope prior-only pilot matching RSTAR_FDA_CASE")
+    config.setdefault("scope", "prior-only")
+    config.setdefault("save_every", 100)
     reference = json.loads(read_json(base/"replay.json"))
     if reference["gate_sha256"] != fingerprint(base/"view_mapping.csv"):
         raise ValueError("Gating source has changed")
@@ -41,10 +45,10 @@ def run(base, seeds, out, device):
             folder.mkdir(exist_ok=False,parents=True)
             settings = dict(config, replay_gate=gate, beta=beta, out=str(folder),
                             view_hash=reference["gate_sha256"],seed=seed,device=device,
-                            code=str(SOURCE),target=[str(REAL)],source=str(SIM))
+                            target=[str(REAL)],source=str(SIM))
             (folder/"settings.json").write_text(json.dumps(settings,indent=2,ensure_ascii=False),encoding="utf-8")
             args = argparse.Namespace(**settings)
-            args.out, args.code = folder, SOURCE
+            args.out = folder
             print("Start",gate,seed,flush=True)
             a = train.run(args,0.,"supervised",[case],[target])
             b = train.run(args,args.weight,"aligned",[case],[target])
