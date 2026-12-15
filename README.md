@@ -12,6 +12,16 @@ This is a copy of the Round contrast simulation pipeline. On the standalone
 - `utils/` and `moni/`: copied implementations used by the scripts above.
 - `settings/`: Round settings, cycle CSVs, and Round 1–6 heart calibration CSVs.
 
+## Registered noncontrast heart reconstruction
+
+See [the noncontrast guide](README_noncontrast.md) for the four separate
+entry points and Python API. Extract the private settings package
+`get_data_noncontrast_local.zip` at the repository root. Its files stay
+in the ignored `settings/noncontrast_local/` directory. Run
+`generate_round1_noncontrast_recon.py` with `--list` to check registration
+and phase mapping, then replace `--list` with `--output-root <directory> --with-gt`
+to produce the mixed Prior, sparse FDK and full-view GT volumes.
+
 ## Generate the 10-phase heart training set
 
 Run the two commands below for each round. The first writes the full Prior and ten

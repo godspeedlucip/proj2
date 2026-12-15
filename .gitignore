@@ -15,3 +15,5 @@ outputs/
 settings/heart_only/prior_h_v1/
 settings/heart_only/prior_contrast_lv_v1*
 settings/heart_only/prior_noise_nc_pg_v1_views.csv
+settings/noncontrast_local/
+settings/heart_only/noncontrast_pairs.json

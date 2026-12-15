@@ -35,6 +35,9 @@ def test_six_rounds_keep_separate_calibrations(heart_calibration):
             rows = list(csv.DictReader(f))
         assert len(rows) == len({row["series"] for row in rows})
         for row in rows:
+            if Path(row["series"]).name.startswith("Heart_without_contrast_"):
+                assert row["prior_noise_model"] == ""
+                continue
             n += 1
             assert row["prior_noise_model"] == "NC_PG_1"
             assert row["prior_noise_seed_a"] != row["prior_noise_seed_b"]

@@ -25,6 +25,9 @@ def test_coverage_and_fallback(heart_calibration):
     for i in range(1, 7):
         with (SETTINGS / f"round{i}_heart_calibration.csv").open(encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
+                if Path(row["series"]).name.startswith("Heart_without_contrast_"):
+                    assert row["prior_contrast_model"] == ""
+                    continue
                 total += 1
                 assert row["prior_contrast_model"] == contrast.MODEL
                 assert row["prior_contrast_mode"] in {"lv", "grain_only"}

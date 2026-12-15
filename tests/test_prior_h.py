@@ -20,6 +20,9 @@ def test_complete_baseline_and_series_binding(heart_calibration):
     for i in range(1, 7):
         with (SET / f"round{i}_heart_calibration.csv").open(encoding="utf-8-sig", newline="") as fp:
             for row in csv.DictReader(fp):
+                if Path(row["series"]).name.startswith("Heart_without_contrast_"):
+                    assert row["prior_h_model"] == ""
+                    continue
                 f = {k.removeprefix("prior_h_"): v for k, v in row.items() if k.startswith("prior_h_")}
                 case = f["case"]
                 assert case not in cases and case.startswith(f"R{i}_")
