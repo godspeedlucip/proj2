@@ -1,0 +1,253 @@
+{
+  "scope": "仅索引两份论文的输入、运算依赖和已报告参数。页码含封面。null 表示原文未确定，无默认值。",
+  "papers": [
+    {
+      "id": "wang",
+      "file": "ref/Wang et al_2024_Four-Dimensional Cone-Beam CT Reconstruction via Diffusion Model and Motion Compensation.pdf",
+      "sha256": "7f6ab261b2d29e33d259d362f47b328d5aa18f189daa4440b54ef3ffe8f35d76",
+      "inputs": [
+        {
+          "stage": "呼吸分相",
+          "data": [ "按时间排序的 CBCT 投影" ],
+          "output": "归一化呼吸曲线及 10 相投影组",
+          "pdf_pages": [ 4, 5 ],
+          "source": "图 1–3、式 1"
+        },
+        {
+          "stage": "PWLS 与 FDK",
+          "data": [ "每相投影线积分", "对应角度和几何" ],
+          "output": "该相稀疏 FDK 重建",
+          "pdf_pages": [ 5 ],
+          "source": "§II-C、式 2"
+        },
+        {
+          "stage": "条件扩散训练",
+          "data": [ "稀疏 FDK 条件切片 x", "配对目标切片 y₀" ],
+          "internal": [ "时间步 t", "噪声 ε", "带噪目标 yₜ" ],
+          "output": "预测噪声，按式 11 计算损失",
+          "pdf_pages": [ 5, 6, 8 ],
+          "source": "图 4、式 3–11、§III"
+        },
+        {
+          "stage": "条件扩散推理",
+          "data": [ "稀疏 FDK 条件切片 x" ],
+          "model": [ "已训练的条件去噪 U-Net" ],
+          "internal": [ "与图像同尺寸的高斯噪声初态", "反向时间步" ],
+          "output": "增强切片",
+          "pdf_pages": [ 4, 5, 6 ],
+          "source": "图 1、图 4、§II-D"
+        },
+        {
+          "stage": "相间配准",
+          "data": [ "增强相位图像对，固定图与移动图" ],
+          "model": [ "无监督 TransMorph" ],
+          "output": "相间 DVF",
+          "pdf_pages": [ 7, 11 ],
+          "source": "§II-E、图 12"
+        },
+        {
+          "stage": "MC-OS-SART 更新",
+          "data": [ "各相实测投影 pᵏ", "对应投影算子 Aₖ", "相间形变 Dₜ→ₖ 和 Dₖ→ₜ" ],
+          "internal": [ "当前目标相估计 xₜⁱ", "Vₖ⁻¹、Wₖ、λₙ" ],
+          "output": "更新后的目标相估计",
+          "pdf_pages": [ 7 ],
+          "source": "图 5、式 12–14"
+        },
+        {
+          "stage": "ROI 图像评价",
+          "data": [ "重建图像", "对应参考图像", "ROI" ],
+          "output": "L1、RMSE、PSNR、SSIM",
+          "pdf_pages": [ 7, 8, 9 ],
+          "source": "§II-F、§IV、表 III"
+        }
+      ],
+      "reported": {
+        "acquisition": {
+          "pdf_pages": [ 8 ],
+          "source": "表 I，尺寸顺序与原表相同",
+          "sid_sad": [ 1500, 1000 ],
+          "angular_range_deg": [ 0, 360 ],
+          "cases": [
+            {
+              "name": "Local Simulation",
+              "detector": [ 512, 384 ],
+              "pixel_spacing_mm": [ 0.5, 0.5 ],
+              "views_per_scan": 600,
+              "image": [ 512, 512, 120 ],
+              "voxel_spacing_mm": [ 0.75, 0.75, 2 ]
+            },
+            {
+              "name": "SPARE Simulation",
+              "detector": [ 1024, 768 ],
+              "pixel_spacing_mm": [ 0.388, 0.388 ],
+              "views_per_scan": 660,
+              "image": [ 512, 512, 120 ],
+              "voxel_spacing_mm": [ 0.75, 0.75, 2 ]
+            },
+            {
+              "name": "SPARE Clinic",
+              "detector": [ 1008, 752 ],
+              "pixel_spacing_mm": [ 0.388, 0.388 ],
+              "views_per_scan": 680,
+              "image": [ 450, 450, 220 ],
+              "voxel_spacing_mm": [ 1, 1, 1 ]
+            }
+          ]
+        },
+        "image_diffusion": {
+          "pdf_pages": [ 5, 6, 8 ],
+          "source": "§II-D、§III",
+          "unet_spatial_input_output": [ 256, 256 ],
+          "training_range": [ -1, 1 ],
+          "time_steps": 100,
+          "batch_size": 16,
+          "initial_lr": 0.001,
+          "lr_trend": "逐渐衰减",
+          "noise_level_as_printed": "10⁻⁴",
+          "training_as_printed": "120 iterations"
+        },
+        "mc_os_sart": {
+          "pdf_pages": [ 7 ],
+          "source": "式 14 下方",
+          "initial_relaxation": 1,
+          "decrement_as_printed": "10e-2"
+        }
+      },
+      "unspecified_or_ambiguous": {
+        "smoothing_window_and_weights": null,
+        "pwls_parameters": null,
+        "resize_or_crop": null,
+        "unet_layers_and_channels": null,
+        "attention_locations": null,
+        "noise_schedule": null,
+        "loss_weight_schedule": null,
+        "optimizer": null,
+        "lr_decay_formula": null,
+        "transmorph_training_parameters": null,
+        "dvf_units_and_axis_order": null,
+        "warp_interpolation": null,
+        "initial_reconstruction": null,
+        "total_reconstruction_iterations": null,
+        "relaxation_update_granularity": null,
+        "ssim_convention": null
+      }
+    },
+    {
+      "id": "li",
+      "file": "ref/X-ray projection-guided deformation vector field estimation and dynamic CBCT imaging using patient-specific vector-quantized diffusion.pdf",
+      "sha256": "6c169193447ed771f9d603e7097831aaf7daf2fc9209019fbb5ea3bc7a5d0f4c",
+      "inputs": [
+        {
+          "stage": "二维 VQ-VAE 训练",
+          "data": [ "多个个体的二维 DRR" ],
+          "output": "二维编码器、投影码本、二维解码器",
+          "pdf_pages": [ 5, 6, 9 ],
+          "source": "图 1、表 1、§2.4"
+        },
+        {
+          "stage": "三维 VQ-VAE 训练",
+          "data": [ "多个个体的三维 DVF" ],
+          "output": "三维编码器、DVF 码本、三维解码器",
+          "pdf_pages": [ 5, 6, 9 ],
+          "source": "图 1、表 1、§2.4"
+        },
+        {
+          "stage": "个体条件离散扩散训练",
+          "data": [ "同一个体同一状态的双视角 DRR", "与该状态对应的三维 DVF" ],
+          "model": [ "二维与三维 VQ 编码器及对应码本" ],
+          "internal": [ "Qₜ", "训练扩散总步数 T", "学习率 η" ],
+          "output": "个体 Transformer 参数与训练损失",
+          "pdf_pages": [ 6, 7, 8, 9 ],
+          "source": "式 4–8、表 2、§2.4"
+        },
+        {
+          "stage": "DVF 推理",
+          "data": [ "同一运动状态的双视角投影" ],
+          "model": [ "二维 VQ 编码器", "对应个体的条件 Transformer", "DVF 码本", "三维解码器" ],
+          "internal": [ "掩码 ID", "全掩码初态", "采样步数" ],
+          "output": "预测 DVF",
+          "pdf_pages": [ 5, 7, 8 ],
+          "source": "图 1、式 7、表 3"
+        },
+        {
+          "stage": "动态体合成",
+          "data": [ "预测 DVF", "与场对应的本个体参考相 CT" ],
+          "output": "变形后的三维 CT",
+          "pdf_pages": [ 7, 8 ],
+          "source": "式 9"
+        },
+        {
+          "stage": "场误差评价",
+          "data": [ "预测 DVF", "对应参考 DVF" ],
+          "output": "MAE、MSE、RMSE",
+          "pdf_pages": [ 10 ],
+          "source": "式 16–18"
+        },
+        {
+          "stage": "肿瘤定位评价",
+          "data": [ "参考相肿瘤掩膜", "预测 DVF", "对应参考 DVF" ],
+          "output": "ASSD、COMD、Dice、IoU",
+          "pdf_pages": [ 9, 10, 13 ],
+          "source": "式 12–15、§3.3"
+        }
+      ],
+      "reported": {
+        "geometry": {
+          "pdf_pages": [ 9 ],
+          "source": "图 3、§2.4",
+          "approx_view_angles_deg": [ 45, 135 ],
+          "detector": [ 512, 512 ],
+          "detector_pixel_spacing_mm": 0.8,
+          "model_projection_per_view": [ 128, 128 ],
+          "training_ct_grid": [ 128, 128, 128 ],
+          "ct_spacing_mm": [ 2, 2, 2 ]
+        },
+        "training": {
+          "pdf_pages": [ 9, 10 ],
+          "source": "§2.4–2.5",
+          "framework": "PyTorch",
+          "optimizer": "Adam",
+          "vq_scope": "跨个体",
+          "vq_epochs_each": 100,
+          "vq_lr": 0.0000045,
+          "diffusion_scope": "个体内",
+          "diffusion_random_train_test_fraction_per_patient": [ 0.7, 0.3 ],
+          "diffusion_iterations": 100000,
+          "diffusion_lr": 0.0002
+        },
+        "dvf_quantization_comparison": {
+          "pdf_pages": [ 16, 18 ],
+          "source": "表 6 及讨论，仅适用于 DVF",
+          "spatial_sizes": [
+            [ 8, 8, 8 ],
+            [ 16, 16, 16 ]
+          ],
+          "codebook_sizes": [ 1024, 4096 ],
+          "best_reported_shape": [ 1, 8, 8, 8 ],
+          "best_reported_codebook_size": 4096
+        },
+        "inference": {
+          "pdf_pages": [ 10, 18 ],
+          "source": "§2.5 和讨论",
+          "reported_sampling_steps": 20
+        }
+      },
+      "unspecified_or_ambiguous": {
+        "raw_dvf_tensor_shape": null,
+        "dvf_units_and_axis_order": null,
+        "reference_phase_index": null,
+        "projection_latent_shape": null,
+        "projection_codebook_size": null,
+        "embedding_dims": null,
+        "commitment_weight": null,
+        "vq_layer_specs": null,
+        "transformer_depth_and_heads": null,
+        "token_alignment": null,
+        "batch_size": null,
+        "diffusion_training_T": null,
+        "mask_schedule": null,
+        "reduced_sampling_schedule": null
+      }
+    }
+  ]
+}
