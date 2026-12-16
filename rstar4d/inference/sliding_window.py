@@ -5,6 +5,7 @@ import contextlib
 import numpy as np
 import torch
 from ..models import forward_volume
+from ..data.intensity import phase_prior_tensor, physical_mu
 
 
 def starts(length,tile,overlap,alignment):
@@ -25,12 +26,11 @@ def gaussian_weight(shape):
 def predict_volume(model,cbct,prior,normalization,mode='tiled',tile=(32,128,128),overlap=(16,64,64),device='cpu',amp=True):
     if len(cbct.shape)!=4 or prior.shape!=cbct.shape[1:]: raise ValueError('Expected matching TZYX CBCT and ZYX prior')
     model.eval(); device=torch.device(device)
-    t,z,y,x=cbct.shape; scale=normalization['scale']; offset=normalization['offset']
+    t,z,y,x=cbct.shape
     if mode not in ('tiled','full'): raise ValueError('mode must be tiled or full')
     stage=getattr(model,'stage',2)
     def run(c,p):
-        inp=np.stack([(c+offset)/scale,np.broadcast_to((p+offset)/scale,c.shape)])
-        tensor=torch.from_numpy(np.ascontiguousarray(inp)).unsqueeze(0).to(device)
+        tensor=phase_prior_tensor(c,p,normalization,device).unsqueeze(0)
         autocast=torch.cuda.amp.autocast() if device.type=='cuda' and amp else contextlib.nullcontext()
         with torch.no_grad(),autocast: output=forward_volume(model,tensor)
         if not torch.isfinite(output).all(): raise FloatingPointError('Nonfinite prediction')
@@ -60,5 +60,4 @@ def predict_volume(model,cbct,prior,normalization,mode='tiled',tile=(32,128,128)
             denominator[slices]+=w
         if not np.all(denominator>0): raise RuntimeError('Uncovered inference voxels')
         np.divide(result,denominator[None],out=result)
-    result*=scale; result-=offset
-    return result
+    return physical_mu(result,normalization)

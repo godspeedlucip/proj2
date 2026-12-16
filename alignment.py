@@ -29,7 +29,16 @@ def prior_features(model, prior):
     """Normalized BZYX -> (B*Z/2,C,Y,X). The actual conv1 block has no T filter."""
     if prior.ndim != 4 or prior.shape[1] % 2:
         raise ValueError("Expected normalized [B,Z,Y,X], with Z even")
-    x = torch.stack((torch.zeros_like(prior), prior), 1).unsqueeze(2)
+    return input_features(model, prior)
+
+
+def input_features(model, inputs):
+    """Normalized BZYX prior or B,2,Z,Y,X [FDK, prior]. conv1 does not mix phases."""
+    if inputs.ndim == 4:
+        inputs = torch.stack((torch.zeros_like(inputs), inputs), 1)
+    if inputs.ndim != 5 or inputs.shape[1] != 2 or inputs.shape[2] % 2:
+        raise ValueError("Expected [B,2,Z,Y,X] phase/Prior with even Z")
+    x = inputs.unsqueeze(2)
     f = model.conv1(x).squeeze(2)
     return f.transpose(1, 2).flatten(0, 1).contiguous()
 
@@ -89,8 +98,8 @@ def prior_only_optimizer(model, lr):
 class RSTARFDA(nn.Module):
     """One reconstruction network and a training-only WGAN-GP critic.
 
-    The two domains share the actual Stage II stem. The critic never receives
-    the reconstructed image or the simulated ground truth.
+    The two domains share the Stage II stem. Its inputs can include the sparse
+    phase paired with its own prior. No label or model output goes to the critic.
     """
 
     def __init__(self, rstar, side=64):
@@ -104,8 +113,10 @@ class RSTARFDA(nn.Module):
         """Reconstruct all phases from [B,2,T,Z,Y,X]. No critic on this path."""
         return forward_volume(self.rstar, x, return_aux=return_aux)
 
-    def features(self, source_prior, real_prior):
-        return prior_features(self.rstar, source_prior), prior_features(self.rstar, real_prior)
+    def features(self, source, real):
+        if source.shape != real.shape:
+            raise ValueError("FDA must use the same input layout and patch shape in both domains")
+        return input_features(self.rstar, source), input_features(self.rstar, real)
 
     def objectives(self, batch, loss_config, priors=None, weight=0.):
         """Differentiable RSTAR objective, with the critic fixed during this step."""

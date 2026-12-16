@@ -23,6 +23,10 @@ def run(base, seeds, out, device):
         raise ValueError("Expected the public --mode paired --scope prior-only pilot matching RSTAR_FDA_CASE")
     config.setdefault("scope", "prior-only")
     config.setdefault("save_every", 100)
+    config.setdefault("mode", "paired")
+    config.setdefault("sim_input", "native")
+    if config["sim_input"] != "native":
+        raise ValueError("The original projection replay comparison expects native intensities")
     reference = json.loads(read_json(base/"replay.json"))
     if reference["gate_sha256"] != fingerprint(base/"view_mapping.csv"):
         raise ValueError("Gating source has changed")

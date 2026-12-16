@@ -3,6 +3,7 @@ from collections import defaultdict
 import h5py
 import numpy as np
 import torch
+from .intensity import normalized, phase_prior_tensor
 from torch.utils.data import Dataset
 from .contracts import validate_case
 
@@ -64,9 +65,8 @@ class PatchDataset(Dataset):
                 prior=np.pad(prior,pads[1:],mode='edge')
             if self.config['temporal_roll'] and self.samples is None:
                 shift=int(rng.integers(cbct.shape[0])); cbct=np.roll(cbct,shift,0); target=np.roll(target,shift,0); mask=np.roll(mask,shift,0)
-            scale=self.config['normalization']['scale']; offset=self.config['normalization']['offset']
-            x=np.stack([(cbct+offset)/scale,np.broadcast_to((prior+offset)/scale,cbct.shape)])
-            return {'input':torch.from_numpy(x.copy()),'target':torch.from_numpy(((target+offset)/scale)[None].copy()),
+            norm=self.config['normalization']
+            return {'input':phase_prior_tensor(cbct,prior,norm),'target':normalized(target,norm)[None],
                     'valid':torch.from_numpy(mask[None].copy()),'case_id':r['case_id'],'animal_id':str(r['animal_id']),
                     'origin':torch.tensor(origin),'patch_shape':torch.tensor(shape)}
         raise ValueError(f'{r["case_id"]}: no patch {list(shape)} with valid fraction >= {self.config["min_valid_fraction"]} after {self.config["max_attempts"]} attempts (draw {index}); animal/case/shape were not resampled')

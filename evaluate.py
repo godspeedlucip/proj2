@@ -14,7 +14,7 @@ from scipy.ndimage import gaussian_filter
 
 from alignment import prior_features
 from study import (PUBLIC, REAL, SIM, CASE, DATA, ROOT, VIEW, TEST_Z, HCase,
-                   get_network, fingerprint, normalized, read_json)
+                   get_network, fingerprint, normalized, read_json, simulated_input)
 
 def load_real(key, prior):
     raw = sorted((DATA / "联影-重建-无导丝/result" / key).glob("phase_*_512X512X*.raw"))
@@ -125,6 +125,12 @@ def run(folder, device, *, replay_case=None):
         out = predict(lambda i:np.stack([v[i] for v in sim.phase]), sim.prior)
         scores[method] = dict(source=source_scores(out,gt,mask),
                               feature=feature_scores(model,norm,device,sim.prior,prior))
+        profile = settings.get("sim_input", "native")
+        if profile != "native":
+            # Keep the original source score comparable across all ablations.
+            adjusted = predict(lambda i: simulated_input(np.stack([v[i] for v in sim.phase]), profile),
+                               simulated_input(sim.prior, profile))
+            scores[method]["source_with_sim_profile"] = source_scores(adjusted,gt,mask)
         for k, reader in getter.items():
             all_real[k].append(predict(reader,prior))
         print(method, scores[method], flush=True)

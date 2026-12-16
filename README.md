@@ -10,7 +10,7 @@
 
 ```shell
 python -m pip install -e .
-python -m unittest -v test_joint test_alignment
+python -m unittest -v test_domains test_joint test_alignment
 python train.py --help
 ```
 
@@ -58,18 +58,50 @@ data/real/prior.tif
 
 TIFF 按 Z、Y、X 排列，强度单位为 mm⁻¹。Prior 使用 float32，模拟 TIFF 需支持内存映射。每个序列内部各体积具有相同网格。训练在两域保留边缘及零基层号 112、170、210 附近的区域。输入尺寸需容纳图块及预留区域。实测 Prior 可提供多份，不能重复传入同一体积。
 
+## FDA 输入和推理
+
+测试时使用 `aligned.pt` 加载 RSTAR。给模型输入 **待测扫描的分相 FDK 和该扫描自己的全扫描 Prior**。每个相位共享这份 Prior。推理不运行域判别器，不需要模拟数据，也不需要再次拟合真实数据。
+
+训练时有两种特征输入方式，二者共用同一组 RSTAR 卷积权重。
+
+| 训练参数 | 模拟域编码输入 | 实测域编码输入 |
+| --- | --- | --- |
+| 只提供 `--target` | [零通道, 模拟 Prior] | [零通道, 实测 Prior] |
+| 同时提供 `--target-fdk` | [模拟分相 FDK, 模拟 Prior] | [实测分相 FDK, 实测 Prior] |
+
+后一种方式让判别器看到与重建路径相同的两通道信息。每个域独立抽取相位，域内 FDK 与 Prior 使用同一扫描、相同位置的图块。首层没有时间卷积，单相抽样可以复现该层在完整序列上对应相位的特征。重建监督仍使用全部相位。空间和相位采样使用独立的随机数流，方便固定空间位置做对照。
+
+```shell
+python train.py --public --mode paired --scope full --source data/sim --cases series_a --target data/real/prior.tif --target-fdk data/real/phases --out runs/phase-prior
+```
+
+每个 `--target` 对应一个 `--target-fdk` 目录，按相同顺序传入。支持下列任一种目录。
+
+- 同一网格的 float32 TIFF 序列，文件名从 `phase_01_reconstruction.tif` 连续编号，单位为 mm⁻¹。
+- 本实验设备导出的 `phase_01_512X512X*.raw` 序列。父目录需包含 `crop_transform.json` 与对应的 Prior RAW。[读取器](domains.py) 按元数据裁剪、换算单位，并核对换算后的 Prior 与输入 TIFF 是否一致。其他设备请先按各自标定导出 TIFF。
+
+### 强度约定
+
+[公开 RSTAR 训练代码](https://github.com/ZihengD/RSTAR/blob/main/githubcode/Training_Tetris2.ipynb) 对原数据中的 CBCT、Prior 和 CT 同时除以 1000。本项目传入的 TIFF 是线性衰减系数，公开初始化下使用 `μ / 0.02`。本实验 RAW 的标定是 `μ = raw × 0.00002`，因此其网络输入恰好等于 `raw / 1000`。此等式只适用于这套标定和该初始化。不要对 TIFF 再除以 1000。
+
+[归一化函数](rstar4d/data/intensity.py) 在重建、域对齐和推理路径使用同一公式 `(μ + offset) / scale`，参数随权重保存。输出恢复为 `预测值 × scale − offset`。SSIM 内部乘 1000 只用于计算损失。没有逐图 min-max、逐域 z-score 或显示窗裁剪。
+
+训练目录中的 `intensity_audit.json` 记录训练区域采样的物理值和归一化分位数、零值率和负值率。`check_units` 是量级异常提示，不自动转换单位。默认 `--sim-input native` 保留模拟数据的符号。实验选项 `--sim-input nonnegative` 仅将模拟 FDK 和模拟 Prior 的负衰减值置零，再执行归一化，GT、实测数据及原始文件保持原样。
+
+[FDA-Recon 原文](https://www.sciencedirect.com/science/article/pii/S1361841525004748) 公开内容可核实数据粗对齐和 WGAN-GP 特征对齐，未能核实其完整的归一化参数。双通道输入和非负下限是本项目适配选项。
+
 ## 联合优化的位置
 
 ```text
 模拟分相 FDK + 模拟 Prior → RSTAR 编码器、时空卷积、解码器 → 模拟重建损失
                             ↑ 共享 conv1
-模拟 Prior + 零分相通道 ────┤
-实测 Prior + 零分相通道 ────┘→ 两域特征 → WGAN-GP 判别器
+模拟域图块（分相或零通道 + Prior）┤
+实测域图块（分相或零通道 + Prior）┘→ 两域特征 → WGAN-GP 判别器
 ```
 
 [RSTARFDA](alignment.py) 在一个 PyTorch 模块中注册 `rstar` 和 `critic`，两者有独立的 Adam 优化器。每次 RSTAR 更新包含以下步骤。
 
-1. 固定 RSTAR，用不同的模拟与实测 Prior 图块更新判别器。设 Δ 为模拟特征平均得分减实测特征平均得分，判别器最小化 `gp × 梯度惩罚 − Δ`。
+1. 固定 RSTAR，用两域图块更新判别器。设 Δ 为模拟特征平均得分减实测特征平均得分，判别器最小化 `gp × 梯度惩罚 − Δ`。
 2. 固定判别器参数，重新计算两域特征并保留对共享卷积的梯度。RSTAR 最小化 `重建损失 + weight × Δ`。重建损失用完整双通道输入更新全网。FDA 直接作用于共享的第一层空间编码块，后续时空卷积和解码器通过重建损失学习。
 3. 推理只执行 RSTAR。输入形状为 `[B, 2, T, Z, Y, X]`，通道顺序为分相 FDK、全相共享 Prior。输出形状为 `[B, 1, T, Z, Y, X]`。
 

@@ -7,6 +7,7 @@ import os
 import numpy as np
 import tifffile as tf
 import torch
+from rstar4d.data.intensity import normalized, phase_prior_tensor
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("RSTAR_FDA_ROOT", HERE.parent)).expanduser().resolve()
@@ -56,19 +57,18 @@ def get_network(checkpoint, public, device):
     return model.to(device).eval(), norm, loss
 
 
-def normalized(x, norm, device):
-    x = torch.as_tensor(np.array(x, dtype="f4", copy=True), device=device)
-    return (x + norm["offset"]) / norm["scale"]
-
-
-def network_input(phase, prior):
-    if phase.ndim != 5 or prior.shape != phase[:, 0].shape:
-        raise ValueError("Expected BTZYX phase images and BZYX prior")
-    return torch.stack((phase, prior[:, None].expand_as(phase)), 1)
+def simulated_input(mu, profile):
+    """Optional detector floor in physical units. No upper window or GT changes."""
+    if profile == "native":
+        return mu
+    if profile == "nonnegative":
+        return np.maximum(mu, 0.)
+    raise ValueError(f"Unknown simulator input profile: {profile}")
 
 
 class HCase:
-    def __init__(self, root, rel):
+    def __init__(self, root, rel, profile="native"):
+        self.profile = profile
         p, g = root / "h_pair" / rel, root / "gt_direct_no_h" / rel
         h = json.loads(read_json(p / "reconstruction_config.json"))
         y = json.loads(read_json(g / "gt_config.json"))
@@ -92,11 +92,11 @@ class HCase:
     def batch(self, sl, norm, device):
         def stack(seq):
             return np.stack([v[sl] for v in seq])
-        prior = normalized(self.prior[sl], norm, device)[None]
-        phase = normalized(stack(self.phase), norm, device)[None]
+        x = phase_prior_tensor(simulated_input(stack(self.phase), self.profile),
+                               simulated_input(self.prior[sl], self.profile), norm, device)
         target = normalized(stack(self.gt), norm, device)[None,None]
         mask = torch.as_tensor(stack(self.valid), device=device, dtype=torch.bool)[None,None]
-        return network_input(phase, prior), target, mask
+        return x[None], target, mask
 
 
 def starts_for_train(z, depth):
