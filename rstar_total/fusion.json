@@ -1,0 +1,51 @@
+{
+  "fine_weights": [
+    0.1844386214351285,
+    0.23644508054705643,
+    0.579116298017815
+  ],
+  "aniso_weights": [
+    0.34467874620034417,
+    0.6553212537996559
+  ],
+  "base_scales": [
+    0.6039851926342829,
+    0.3625470457197218,
+    0.5590124048427214
+  ],
+  "local_phase_filter": 0.6835945807645849,
+  "edge_filter": {
+    "schema": "observed_convex_edge_filter_v1",
+    "radii": [
+      2,
+      3,
+      4
+    ],
+    "directions": [
+      "edge_z_2",
+      "edge_xy_2",
+      "edge_phase_2",
+      "edge_z_3",
+      "edge_xy_3",
+      "edge_phase_3",
+      "edge_z_4",
+      "edge_xy_4",
+      "edge_phase_4"
+    ],
+    "method": "multiscale",
+    "weights": [
+      9.74393429420012e-18,
+      0.16396703546774888,
+      0.373421676255639,
+      0.0,
+      0.0,
+      0.1288600621440115,
+      0.21393788056088958,
+      0.12247966345425504,
+      0.06319310680122885
+    ],
+    "edge_sigma": 0.003,
+    "selection_sha256": "5c34a29ed24819e4957262a357941bfdf3c2790676fe90a6b4ea336129821b71",
+    "reference_sha256": "2daa1f838882b2b0319936df61e25af0e6f0fc542db4df6bd3e18f0fec9a1e51"
+  }
+}

@@ -1,0 +1,76 @@
+[
+  {
+    "model_options": {
+      "width": 24,
+      "motion_width": 12,
+      "max_displacement_mm": 4.0,
+      "max_residual": 0.4
+    },
+    "motion": true,
+    "targets": 2,
+    "lr": 0.0002,
+    "alignment_weight": 0.08,
+    "ema_decay": 0.995
+  },
+  {
+    "model_options": {
+      "width": 24,
+      "motion_width": 12,
+      "max_displacement_mm": 4.0,
+      "max_residual": 0.4,
+      "architecture": "sequence"
+    },
+    "motion": true,
+    "targets": 3,
+    "lr": 0.0001,
+    "alignment_weight": 0.05,
+    "ema_decay": 0.995
+  },
+  {
+    "model_options": {
+      "width": 24,
+      "motion_width": 12,
+      "max_displacement_mm": 4.0,
+      "max_residual": 0.4
+    },
+    "motion": true,
+    "targets": 5,
+    "lr": 3e-05,
+    "alignment_weight": 0.03,
+    "ema_decay": 0.995
+  },
+  {
+    "model_options": {
+      "width": 16,
+      "max_residual": 0.3,
+      "architecture": "dense_temporal"
+    },
+    "targets": 4,
+    "lr": 0.0001,
+    "ema_decay": 0.99
+  },
+  {
+    "model_options": {
+      "width": 16,
+      "max_residual": 0.3,
+      "architecture": "dense_temporal"
+    },
+    "core_z": 8,
+    "halo_z": 4,
+    "targets": 2,
+    "lr": 0.0001,
+    "ema_decay": 0.995
+  },
+  {
+    "model_options": {
+      "width": 16,
+      "max_residual": 0.3,
+      "architecture": "dense_temporal"
+    },
+    "core_z": 8,
+    "halo_z": 4,
+    "targets": 2,
+    "lr": 7e-05,
+    "ema_decay": 0.995
+  }
+]

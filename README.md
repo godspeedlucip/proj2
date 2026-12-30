@@ -1,3 +1,13 @@
+# RSTAR + STAM + 编码器 PIDA + MARVEL
+
+本分支的完整模型是 [`Study("SPM")`](rstar_total/model.py)，采用 2026 年 12 月 30 日的 Junyun 训练实现。**PIDA 固定在编码器的前三个残差块内**，增强结果同时送入下一层和对应跳接。STAM 接在第四个残差块后。训练 MARVEL 时，前级的参数与缓冲区全部冻结。
+
+[安装、训练与推理](README-total.md) · [编码器](rstar_total/encoder.py) · [STAM](rstar4d/models/stam.py) · [PIDA](rstar_total/attention.py) · [MARVEL](rstar_total/marvel.py) · [集成测试](tests/test_total.py)
+
+下文保留 RSTAR4D 的基础方法说明。
+
+---
+
 # RSTAR4D：从旋转条纹伪影到可分离 4D 网络
 
 本 README 主要介绍论文 **RSTAR4D: Rotational Streak Artifact Reduction in 4D CBCT Using Separable 4D Convolutions** 的方法论：作者观察到了什么、为什么选择 4D 网络，以及如何在有限显存和少量病例下完成训练。复现与猪数据适配在文末简述，运行命令见 [README-training.md](README-training.md)。

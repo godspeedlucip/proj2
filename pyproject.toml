@@ -9,12 +9,16 @@ description = "Reproducible RSTAR4D training with TIGRE simulation and paired-da
 requires-python = ">=3.9"
 dependencies = ["torch>=2.3,<3", "numpy>=1.23,<3", "scipy>=1.9", "h5py>=3.8", "PyYAML>=6", "nibabel>=5", "tifffile>=2023", "pytorch-msssim==1.0.0", "scikit-image>=0.20", "Pillow>=9"]
 
+[project.optional-dependencies]
+total = ["blosc2>=3", "triton>=2.3; platform_system == 'Linux' and platform_machine == 'x86_64'"]
+
 [project.scripts]
 rstar4d = "rstar4d.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["rstar4d*"]
+include = ["rstar4d*", "rstar_total*"]
 
 [tool.setuptools.package-data]
 "rstar4d" = ["provenance.json"]
 "rstar4d.models" = ["SAM-LICENSE.txt"]
+"rstar_total" = ["fusion.json", "marvel_options.json"]
